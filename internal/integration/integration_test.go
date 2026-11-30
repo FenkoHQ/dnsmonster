@@ -53,7 +53,7 @@ func TestEndToEndPacketProcessing(t *testing.T) {
 
 	// Verify the result is properly constructed
 	if result.DNS.Question[0].Name != "test.example.com." {
-		t.Errorf("Expected question name test.example.com., got %s", 
+		t.Errorf("Expected question name test.example.com., got %s",
 			result.DNS.Question[0].Name)
 	}
 
@@ -80,7 +80,7 @@ func TestChannelCommunication(t *testing.T) {
 		for i := 0; i < 5; i++ {
 			msg := mkdns.Msg{}
 			msg.SetQuestion("test.example.com.", mkdns.TypeA)
-			
+
 			result := util.DNSResult{
 				Timestamp:    time.Now(),
 				DNS:          msg,
@@ -90,7 +90,7 @@ func TestChannelCommunication(t *testing.T) {
 				Protocol:     "udp",
 				PacketLength: 100,
 			}
-			
+
 			resultChannel <- result
 		}
 		close(resultChannel)
@@ -114,7 +114,7 @@ func TestContextCancellation(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	
+
 	// Start a goroutine that should respect context cancellation
 	done := make(chan bool)
 	go func() {
@@ -160,7 +160,7 @@ func TestOutputMarshalling(t *testing.T) {
 
 	// Test different output formats
 	formats := []string{"json", "csv", "gob"}
-	
+
 	for _, format := range formats {
 		t.Run(format, func(t *testing.T) {
 			marshaller, _, err := util.OutputFormatToMarshaller(format, "")
@@ -221,7 +221,7 @@ func TestHighThroughputScenario(t *testing.T) {
 		for i := 0; i < 1000; i++ {
 			msg := mkdns.Msg{}
 			msg.SetQuestion("test.example.com.", mkdns.TypeA)
-			
+
 			result := util.DNSResult{
 				Timestamp:    time.Now(),
 				DNS:          msg,
@@ -231,7 +231,7 @@ func TestHighThroughputScenario(t *testing.T) {
 				Protocol:     "udp",
 				PacketLength: 100,
 			}
-			
+
 			resultChannel <- result
 		}
 		close(resultChannel)
@@ -260,7 +260,7 @@ func TestHighThroughputScenario(t *testing.T) {
 // BenchmarkIntegrationThroughput benchmarks the throughput of the system
 func BenchmarkIntegrationThroughput(b *testing.B) {
 	resultChannel := make(chan util.DNSResult, 10000)
-	
+
 	// Consumer
 	go func() {
 		for range resultChannel {
@@ -270,7 +270,7 @@ func BenchmarkIntegrationThroughput(b *testing.B) {
 
 	msg := mkdns.Msg{}
 	msg.SetQuestion("test.example.com.", mkdns.TypeA)
-	
+
 	result := util.DNSResult{
 		Timestamp:    time.Now(),
 		DNS:          msg,

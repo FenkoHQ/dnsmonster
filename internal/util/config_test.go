@@ -17,9 +17,21 @@ package util
 
 import (
 	"context"
+	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+// promTestRuns numbers the Prometheus endpoints handed out to tests.
+var promTestRuns atomic.Int64
+
+// promTestEndpoint returns an endpoint no earlier run has used. SetupMetrics
+// registers its path on http.DefaultServeMux, which panics on a repeat, and
+// port 0 keeps repeated runs from fighting over one port.
+func promTestEndpoint() string {
+	return fmt.Sprintf("http://127.0.0.1:0/metrics-%d", promTestRuns.Add(1))
+}
 
 func TestMetricConfigValidation(t *testing.T) {
 	tests := []struct {
@@ -54,7 +66,7 @@ func TestMetricConfigValidation(t *testing.T) {
 			name:       "Valid prometheus with endpoint",
 			metricType: "prometheus",
 			agent:      "",
-			endpoint:   "http://localhost:2112/metrics",
+			endpoint:   promTestEndpoint(),
 			wantErr:    false,
 		},
 		{
@@ -262,7 +274,7 @@ func TestChannelSizeConfiguration(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			GeneralFlags.ResultChannelSize = tt.channelSize
 			if GeneralFlags.ResultChannelSize != tt.channelSize {
-				t.Errorf("ResultChannelSize = %d, want %d", 
+				t.Errorf("ResultChannelSize = %d, want %d",
 					GeneralFlags.ResultChannelSize, tt.channelSize)
 			}
 		})
@@ -273,7 +285,7 @@ func TestChannelSizeConfiguration(t *testing.T) {
 func BenchmarkConfigurationAccess(b *testing.B) {
 	GeneralFlags.ServerName = "benchmark-server"
 	GeneralFlags.PacketLimit = 1000
-	
+
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_ = GeneralFlags.ServerName
