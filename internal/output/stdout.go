@@ -95,7 +95,10 @@ func (stdConfig stdoutConfig) stdoutOutputWorker(ctx context.Context) {
 				}
 				stdoutSentToOutput.Inc(1)
 				// one write per record, or the workers interleave their lines
-				os.Stdout.Write(append(stdConfig.outputMarshaller.Marshal(data), '\n'))
+				record := append(stdConfig.outputMarshaller.Marshal(data), '\n')
+				if _, err := os.Stdout.Write(record); err != nil {
+					log.Debugf("Error writing to stdout: %v", err)
+				}
 			}
 		case <-ctx.Done():
 			return

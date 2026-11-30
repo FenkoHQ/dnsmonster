@@ -139,7 +139,7 @@ func (chConfig clickhouseConfig) connectClickhouseRetry(ctx context.Context) (dr
 		// once, then retry right away.
 		if c != nil && !tableCreated {
 			createErr := chConfig.createTableIfNotExists(ctx, c)
-			c.Close()
+			closeClickhouse(c)
 
 			if createErr == nil {
 				tableCreated = true
@@ -156,6 +156,14 @@ func (chConfig clickhouseConfig) connectClickhouseRetry(ctx context.Context) (dr
 			log.Info("Context cancelled, stopping ClickHouse connection retry")
 			return nil, nil
 		}
+	}
+}
+
+// closeClickhouse releases a connection that is no longer needed. A failure
+// here loses nothing, so it is only logged.
+func closeClickhouse(conn driver.Conn) {
+	if err := conn.Close(); err != nil {
+		log.Debugf("Error closing Clickhouse connection: %v", err)
 	}
 }
 
@@ -339,7 +347,7 @@ func (w *clickhouseWriter) rotate(ctx context.Context) error {
 	}
 
 	log.Warnf("Error while preparing batch, reconnecting: %v", err)
-	w.conn.Close()
+	closeClickhouse(w.conn)
 
 	w.conn, w.batch = w.config.connectClickhouseRetry(ctx)
 	if w.conn == nil {
@@ -407,7 +415,7 @@ func (chConfig clickhouseConfig) clickhouseOutputWorker(ctx context.Context) err
 		case <-ctx.Done():
 			w.drain()
 			w.flush()
-			w.conn.Close()
+			closeClickhouse(w.conn)
 			return nil
 		}
 	}

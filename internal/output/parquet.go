@@ -123,7 +123,7 @@ func (config *parquetConfig) Initialize(ctx context.Context) error {
 		var err error
 		runPath := parquetRunPath(string(config.ParquetOutputPath), time.Now())
 		log.Infof("Writing parquet to %s", runPath)
-		config.writer, err = os.OpenFile(runPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+		config.writer, err = os.OpenFile(filepath.Clean(runPath), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 		if err != nil {
 			log.Fatal(err)
 			return err
