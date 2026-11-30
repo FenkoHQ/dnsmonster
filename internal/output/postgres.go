@@ -22,8 +22,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v4"
-	"github.com/jackc/pgx/v4/pgxpool"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	metrics "github.com/rcrowley/go-metrics"
 
 	"github.com/mosajjal/dnsmonster/internal/util"
@@ -83,7 +83,7 @@ func (psqConf psqlConfig) OutputChannel() chan util.DNSResult {
 }
 
 func (psqConf psqlConfig) connectPsql(ctx context.Context) *pgxpool.Pool {
-	c, err := pgxpool.Connect(ctx, psqConf.PsqlEndpoint)
+	c, err := pgxpool.New(ctx, psqConf.PsqlEndpoint)
 	if err != nil {
 		log.Errorf("Failed to connect to PostgreSQL: %v", err)
 		return nil
