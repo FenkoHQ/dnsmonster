@@ -18,6 +18,7 @@ package capture
 import (
 	"context"
 	b64 "encoding/base64"
+	"errors"
 	"net"
 	"net/url"
 	"os"
@@ -83,6 +84,8 @@ func parseDnstapSocket(socketString, socketChmod string) *dnstap.FrameStreamSock
 	return dSocket
 }
 
+var errNoDnstapMessage = errors.New("dnstap frame carries no message")
+
 func dnsTapMsgToDNSResult(msg []byte) (*util.DNSResult, error) {
 	dnstapObject := &dnstap.Dnstap{}
 
@@ -90,13 +93,24 @@ func dnsTapMsgToDNSResult(msg []byte) (*util.DNSResult, error) {
 		return nil, err
 	}
 
+	// every field of a dnstap frame is optional, so a sender can omit the
+	// message itself
+	if dnstapObject.Message == nil {
+		return nil, errNoDnstapMessage
+	}
+
 	var myDNSResult util.DNSResult
 	myDNSResult.Identity = string(dnstapObject.GetIdentity())
 	myDNSResult.Version = string(dnstapObject.GetVersion())
-	myDNSResult.IPVersion = util.SafeInt32ToUint8(int32(*dnstapObject.GetMessage().SocketFamily)*2 + 2)
-	myDNSResult.SrcIP = dnstapObject.Message.GetQueryAddress()
+	// INET is 1 and INET6 is 2, which maps to IP version 4 and 6
+	myDNSResult.IPVersion = util.SafeInt32ToUint8(int32(dnstapObject.Message.GetSocketFamily())*2 + 2)
+	// honour --maskSize4 and --maskSize6 the same way packet capture does
+	myDNSResult.SrcIP, myDNSResult.DstIP = maskIPs(
+		myDNSResult.IPVersion,
+		dnstapObject.Message.GetQueryAddress(),
+		dnstapObject.Message.GetResponseAddress(),
+	)
 	myDNSResult.SrcPort = util.SafeUint32ToUint16(dnstapObject.Message.GetQueryPort())
-	myDNSResult.DstIP = dnstapObject.Message.GetResponseAddress()
 	myDNSResult.DstPort = util.SafeUint32ToUint16(dnstapObject.Message.GetResponsePort())
 	myDNSResult.Protocol = strings.ToLower(dnstapObject.Message.GetSocketProtocol().String())
 
@@ -133,7 +147,7 @@ func (config *captureConfig) StartDNSTap(ctx context.Context) error {
 	//todo: can't pass on the context to this function.
 	g.Go(func() error { input.ReadInto(buf); return nil })
 
-	ratioCnt := 0
+	sampling := ratioSampler{keep: config.ratioA, outOf: config.ratioB}
 	totalCnt := int64(0)
 	droppedCnt := int64(0)
 	invalidCnt := int64(0)
@@ -145,7 +159,6 @@ func (config *captureConfig) StartDNSTap(ctx context.Context) error {
 	for {
 		select {
 		case msg := <-buf:
-			ratioCnt++
 			totalCnt++
 
 			if msg == nil {
@@ -155,26 +168,26 @@ func (config *captureConfig) StartDNSTap(ctx context.Context) error {
 				config.cleanExit(ctx)
 				return nil
 			}
-			if ratioCnt%config.ratioB < config.ratioA {
-				if ratioCnt > config.ratioB*config.ratioA {
-					ratioCnt = 0
-				}
-				res, err := dnsTapMsgToDNSResult(msg)
-				if err != nil {
-					log.Errorf("could not unpack message: %v, content: %s", err, b64.StdEncoding.EncodeToString(msg))
-					invalidCnt++
-					continue
-				}
-
-				config.resultChannel <- *res
-			} else {
+			if sampling.skip() {
 				droppedCnt++
+				continue
 			}
+
+			res, err := dnsTapMsgToDNSResult(msg)
+			if err != nil {
+				log.Errorf("could not unpack message: %v, content: %s", err, b64.StdEncoding.EncodeToString(msg))
+				invalidCnt++
+				continue
+			}
+
+			config.resultChannel <- *res
 		case <-captureStatsTicker.C:
 			packetsCaptured.Update(totalCnt)
 			packetsDropped.Update(droppedCnt)
 			packetsInvalid.Update(invalidCnt)
 			packetLossPercent.Update(float64(packetsDropped.Value()) * 100.0 / float64(packetsCaptured.Value()))
+		case <-ctx.Done():
+			return nil
 		}
 	}
 }

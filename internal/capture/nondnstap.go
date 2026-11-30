@@ -19,11 +19,32 @@ import (
 	"context"
 	"time"
 
+	"github.com/gopacket/gopacket/layers"
 	"github.com/mosajjal/dnsmonster/internal/util"
 	"github.com/rcrowley/go-metrics"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sync/errgroup"
 )
+
+// ratioSampler implements --sampleRatio keep:outOf by keeping the first
+// `keep` packets of every `outOf`, e.g. 1:100 keeps packets 0, 100, 200...
+type ratioSampler struct {
+	keep     int
+	outOf    int
+	position int // index of the next packet within the current window
+}
+
+// skip reports whether the next packet falls outside the sample.
+func (s *ratioSampler) skip() bool {
+	if s.keep == s.outOf { // sampling is off, e.g. the default 1:1
+		return false
+	}
+
+	position := s.position
+	s.position = (s.position + 1) % s.outOf
+
+	return position >= s.keep
+}
 
 func (config *captureConfig) StartNonDNSTap(ctx context.Context) error {
 	packetsCaptured := metrics.GetOrRegisterGauge("packetsCaptured", metrics.DefaultRegistry)
@@ -55,12 +76,18 @@ func (config *captureConfig) StartNonDNSTap(ctx context.Context) error {
 		log.Fatal("Unable to initialize packet handler")
 	}
 
+	// sources that do not report their framing are Ethernet
+	var linkType layers.LinkType
+	if source, ok := myHandler.(linkTyper); ok {
+		linkType = source.LinkType()
+	}
+
 	defer myHandler.Close() // closes the packet handler and/or capture files. there might be a duplicate of this in pcapfile
 
 	// Set up various tickers for different tasks
 	captureStatsTicker := time.NewTicker(util.GeneralFlags.CaptureStatsDelay)
 
-	ratioCnt := 0
+	sampling := ratioSampler{keep: config.ratioA, outOf: config.ratioB}
 
 	// updating the metrics in a separate goroutine
 
@@ -101,16 +128,9 @@ func (config *captureConfig) StartNonDNSTap(ctx context.Context) error {
 		}
 
 		// ratio checks
-		skipForRatio := false
-		if config.ratioA != config.ratioB { // this confirms the ratio is in use
-			ratioCnt++
-			if ratioCnt%config.ratioB > config.ratioA {
-				if ratioCnt > config.ratioB*config.ratioA { // reset ratiocount before it goes to an absurdly high number
-					ratioCnt = 0
-				}
-				packetsOverRatio.Inc(1)
-				skipForRatio = true
-			}
+		skipForRatio := sampling.skip()
+		if skipForRatio {
+			packetsOverRatio.Inc(1)
 		}
 
 		// dedup checks
@@ -131,7 +151,7 @@ func (config *captureConfig) StartNonDNSTap(ctx context.Context) error {
 		}
 
 		if !skipForRatio && !skipForDudup {
-			config.processingChannel <- &rawPacketBytes{data, ci}
+			config.processingChannel <- &rawPacketBytes{data, ci, linkType}
 		}
 
 	}

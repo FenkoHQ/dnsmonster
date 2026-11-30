@@ -287,6 +287,14 @@ type genericPacketHandler interface {
 type rawPacketBytes struct {
 	bytes []byte
 	info  gopacket.CaptureInfo
+	// linkType is the framing of bytes. The zero value means Ethernet.
+	linkType layers.LinkType
+}
+
+// linkTyper is implemented by capture sources that know their framing, such
+// as a pcap file written by `tcpdump -i any`.
+type linkTyper interface {
+	LinkType() layers.LinkType
 }
 
 // FNV1A is a very fast hashing function, mainly used for de-duplication

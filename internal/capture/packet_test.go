@@ -16,6 +16,7 @@
 package capture
 
 import (
+	"context"
 	"encoding/binary"
 	"net"
 	"testing"
@@ -25,6 +26,7 @@ import (
 	"github.com/gopacket/gopacket/layers"
 	mkdns "github.com/miekg/dns"
 	"github.com/mosajjal/dnsmonster/internal/util"
+	"github.com/rcrowley/go-metrics"
 )
 
 func TestDNSPacketProcessing(t *testing.T) {
@@ -482,3 +484,120 @@ func BenchmarkIPMasking(b *testing.B) {
 }
 
 // vim: foldmethod=marker
+
+// TestCleanDNSNotDecodingError feeds a well-formed UDP DNS query through the
+// worker. gopacket has no decoder for the DNS payload here (miekg/dns parses
+// it), which must not count as a decoding error.
+func TestCleanDNSNotDecodingError(t *testing.T) {
+	dnsMsg := mkdns.Msg{}
+	dnsMsg.SetQuestion("example.com.", mkdns.TypeA)
+	dnsPayload, err := dnsMsg.Pack()
+	if err != nil {
+		t.Fatalf("Failed to pack DNS: %v", err)
+	}
+
+	eth := &layers.Ethernet{
+		SrcMAC:       net.HardwareAddr{0, 0, 0, 0, 0, 1},
+		DstMAC:       net.HardwareAddr{0, 0, 0, 0, 0, 2},
+		EthernetType: layers.EthernetTypeIPv4,
+	}
+	ip4 := &layers.IPv4{
+		Version:  4,
+		IHL:      5,
+		TTL:      64,
+		Protocol: layers.IPProtocolUDP,
+		SrcIP:    net.ParseIP("10.0.0.1").To4(),
+		DstIP:    net.ParseIP("10.0.0.2").To4(),
+	}
+	udp := &layers.UDP{SrcPort: 12345, DstPort: 53}
+	if err := udp.SetNetworkLayerForChecksum(ip4); err != nil {
+		t.Fatalf("Failed to set checksum layer: %v", err)
+	}
+
+	buf := gopacket.NewSerializeBuffer()
+	opts := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
+	if err := gopacket.SerializeLayers(buf, opts, eth, ip4, udp, gopacket.Payload(dnsPayload)); err != nil {
+		t.Fatalf("Failed to serialize packet: %v", err)
+	}
+
+	config := captureConfig{
+		Port:          53,
+		resultChannel: make(chan util.DNSResult, 1),
+	}
+	util.GeneralFlags.MaskSize4 = 32
+
+	decodingErrors := metrics.GetOrRegisterCounter("decodingErrors", metrics.DefaultRegistry)
+	before := decodingErrors.Count()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	packets := make(chan *rawPacketBytes, 1)
+	go config.inputHandlerWorker(ctx, packets)
+	packets <- &rawPacketBytes{bytes: buf.Bytes()}
+
+	select {
+	case <-config.resultChannel:
+	case <-time.After(time.Second):
+		t.Fatal("Timed out waiting for DNS result")
+	}
+
+	if got := decodingErrors.Count() - before; got != 0 {
+		t.Errorf("decodingErrors rose by %d for a well-formed DNS packet, want 0", got)
+	}
+}
+
+// TestCookedCaptureDecodes feeds a Linux cooked-capture frame, the format
+// `tcpdump -i any` writes, through the worker. It has no Ethernet header.
+func TestCookedCaptureDecodes(t *testing.T) {
+	dnsMsg := mkdns.Msg{}
+	dnsMsg.SetQuestion("example.com.", mkdns.TypeA)
+	dnsPayload, err := dnsMsg.Pack()
+	if err != nil {
+		t.Fatalf("Failed to pack DNS: %v", err)
+	}
+
+	ip4 := &layers.IPv4{
+		Version:  4,
+		IHL:      5,
+		TTL:      64,
+		Protocol: layers.IPProtocolUDP,
+		SrcIP:    net.ParseIP("10.0.0.1").To4(),
+		DstIP:    net.ParseIP("10.0.0.2").To4(),
+	}
+	udp := &layers.UDP{SrcPort: 12345, DstPort: 53}
+	if err := udp.SetNetworkLayerForChecksum(ip4); err != nil {
+		t.Fatalf("Failed to set checksum layer: %v", err)
+	}
+
+	buf := gopacket.NewSerializeBuffer()
+	opts := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
+	if err := gopacket.SerializeLayers(buf, opts, ip4, udp, gopacket.Payload(dnsPayload)); err != nil {
+		t.Fatalf("Failed to serialize packet: %v", err)
+	}
+
+	// 16-byte cooked header: packet type, ARPHRD_ETHER, address length,
+	// 8 address bytes, then the IPv4 EtherType
+	cookedHeader := []byte{0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 1, 0, 0, 0x08, 0x00}
+	frame := append(cookedHeader, buf.Bytes()...)
+
+	config := captureConfig{
+		Port:          53,
+		resultChannel: make(chan util.DNSResult, 1),
+	}
+	util.GeneralFlags.MaskSize4 = 32
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	packets := make(chan *rawPacketBytes, 1)
+	go config.inputHandlerWorker(ctx, packets)
+	packets <- &rawPacketBytes{bytes: frame, linkType: layers.LinkTypeLinuxSLL}
+
+	select {
+	case result := <-config.resultChannel:
+		if result.DNS.Question[0].Name != "example.com." {
+			t.Errorf("DNS question mismatch: %s", result.DNS.Question[0].Name)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Timed out waiting for DNS result from a cooked-capture frame")
+	}
+}

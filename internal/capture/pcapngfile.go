@@ -19,6 +19,7 @@ import (
 	"io"
 
 	"github.com/gopacket/gopacket"
+	"github.com/gopacket/gopacket/layers"
 	"github.com/gopacket/gopacket/pcapgo"
 	log "github.com/sirupsen/logrus"
 )
@@ -43,6 +44,10 @@ func initializeOfflinePcapNg(f io.Reader, filter string) *pcapngFileHandle {
 	}
 
 	return &pcapngFileHandle{handle, f, 0}
+}
+
+func (h *pcapngFileHandle) LinkType() layers.LinkType {
+	return h.reader.LinkType()
 }
 
 func (h *pcapngFileHandle) ReadPacketData() (data []byte, ci gopacket.CaptureInfo, err error) {
