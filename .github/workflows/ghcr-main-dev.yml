@@ -35,12 +35,15 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          # the image lives under the repository owner; the workflow token
+          # cannot push to the namespace of whoever triggered the run
+          tags: type=raw,value=dev
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v7
         with:
           context: .
           push: true
-          tags: ${{ env.REGISTRY }}/${{ github.actor }}/dnsmonster:dev
-          labels: ${{ env.REGISTRY }}/${{ github.actor }}/dnsmonster:dev
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
           platforms: linux/amd64,linux/arm64
