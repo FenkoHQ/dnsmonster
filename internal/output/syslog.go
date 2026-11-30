@@ -18,6 +18,7 @@ package output
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"time"
 
@@ -41,12 +42,11 @@ func init() {
 	if _, err := util.GlobalParser.AddGroup("syslog_output", "Syslog Output", &c); err != nil {
 		log.Fatalf("error adding output Module")
 	}
-	c.outputChannel = make(chan util.DNSResult, util.GeneralFlags.ResultChannelSize)
 	util.GlobalDispatchList = append(util.GlobalDispatchList, &c)
 }
 
 // initialize function should not block. otherwise the dispatcher will get stuck
-func (sysConfig syslogConfig) Initialize(ctx context.Context) error {
+func (sysConfig *syslogConfig) Initialize(ctx context.Context) error {
 	var err error
 	sysConfig.outputMarshaller, _, err = util.OutputFormatToMarshaller("json", "")
 	if err != nil {
@@ -55,6 +55,8 @@ func (sysConfig syslogConfig) Initialize(ctx context.Context) error {
 	}
 	if sysConfig.SyslogOutputType > 0 && sysConfig.SyslogOutputType < 5 {
 		log.Info("Creating Syslog Output Channel")
+		sysConfig.outputChannel = newOutputChannel()
+		sysConfig.closeChannel = make(chan bool)
 		go sysConfig.Output(ctx)
 	} else {
 		// we will catch this error in the dispatch loop and remove any output from the registry if they don't have the correct output type
@@ -97,7 +99,10 @@ func (sysConfig syslogConfig) connectSyslogRetry(ctx context.Context) syslog.Sys
 }
 
 func (sysConfig syslogConfig) connectSyslog() (syslog.Syslogger, error) {
-	u, _ := url.Parse(sysConfig.SyslogOutputEndpoint)
+	u, err := url.Parse(sysConfig.SyslogOutputEndpoint)
+	if err != nil {
+		return nil, fmt.Errorf("invalid syslog endpoint %q: %w", sysConfig.SyslogOutputEndpoint, err)
+	}
 	log.Infof("Connecting to syslog server %v with protocol %v", u.Host, u.Scheme)
 	sysLog, err := syslog.DialLogger(u.Scheme, u.Host, syslog.LOG_WARNING, "USER", util.GeneralFlags.ServerName) // todo: maybe facility as a parameter?
 	if err != nil {
@@ -115,7 +120,14 @@ func (sysConfig syslogConfig) Output(ctx context.Context) {
 	syslogSentToOutput := metrics.GetOrRegisterCounter("syslogSentToOutput", metrics.DefaultRegistry)
 	syslogSkipped := metrics.GetOrRegisterCounter("syslogSkipped", metrics.DefaultRegistry)
 
-	for data := range sysConfig.outputChannel {
+	for {
+		var data util.DNSResult
+		select {
+		case data = <-sysConfig.outputChannel:
+		case <-ctx.Done():
+			return
+		}
+
 		for _, dnsQuery := range data.DNS.Question {
 
 			if util.CheckIfWeSkip(sysConfig.SyslogOutputType, dnsQuery.Name) {

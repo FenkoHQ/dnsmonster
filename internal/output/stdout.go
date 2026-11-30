@@ -42,12 +42,11 @@ func init() {
 	if _, err := util.GlobalParser.AddGroup("stdout_output", "Stdout Output", &c); err != nil {
 		log.Fatalf("error adding output Module")
 	}
-	c.outputChannel = make(chan util.DNSResult, util.GeneralFlags.ResultChannelSize)
 	util.GlobalDispatchList = append(util.GlobalDispatchList, &c)
 }
 
 // initialize function should not block. otherwise the dispatcher will get stuck
-func (stdConfig stdoutConfig) Initialize(ctx context.Context) error {
+func (stdConfig *stdoutConfig) Initialize(ctx context.Context) error {
 	var err error
 	var header string
 	stdConfig.outputMarshaller, header, err = util.OutputFormatToMarshaller(stdConfig.StdoutOutputFormat, stdConfig.StdoutOutputGoTemplate)
@@ -63,6 +62,8 @@ func (stdConfig stdoutConfig) Initialize(ctx context.Context) error {
 
 	if stdConfig.StdoutOutputType > 0 && stdConfig.StdoutOutputType < 5 {
 		log.Info("Creating Stdout Output Channel")
+		stdConfig.outputChannel = newOutputChannel()
+		stdConfig.closeChannel = make(chan bool)
 		go stdConfig.Output(ctx)
 	} else {
 		// we will catch this error in the dispatch loop and remove any output from the registry if they don't have the correct output type
@@ -93,8 +94,8 @@ func (stdConfig stdoutConfig) stdoutOutputWorker(ctx context.Context) {
 					continue
 				}
 				stdoutSentToOutput.Inc(1)
-				fmt.Fprint(os.Stdout, string(stdConfig.outputMarshaller.Marshal(data)))
-				fmt.Fprint(os.Stdout, "\n")
+				// one write per record, or the workers interleave their lines
+				os.Stdout.Write(append(stdConfig.outputMarshaller.Marshal(data), '\n'))
 			}
 		case <-ctx.Done():
 			return

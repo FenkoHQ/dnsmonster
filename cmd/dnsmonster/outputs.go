@@ -18,6 +18,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	metrics "github.com/rcrowley/go-metrics"
@@ -28,11 +29,6 @@ import (
 	"github.com/mosajjal/dnsmonster/internal/util"
 )
 
-// a helper function to remove one of the outputs from the globaldispatch list
-func removeIndex(s []util.GenericOutput, index int) []util.GenericOutput {
-	return append(s[:index], s[index+1:]...)
-}
-
 // main output dispatch function. first, it goes through all the registered outputs,
 // sees if any of them are not meant to be set up as outputs, and removes them
 // then, sets up skipdomains and allowdomains tickers to periodically get them updated
@@ -41,15 +37,15 @@ func removeIndex(s []util.GenericOutput, index int) []util.GenericOutput {
 func setupOutputs(ctx context.Context, resultChannel *chan util.DNSResult) error {
 	log.Info("Creating the dispatch Channel")
 	// go through all the registered outputs, and see if they are configured to push data, otherwise, remove them from the dispatch list
-	for i := 0; i < len(util.GlobalDispatchList); i++ {
-		err := util.GlobalDispatchList[i].Initialize(ctx)
-		if err != nil {
-			// the output does not exist, time to remove the item from our globaldispatcher
-			util.GlobalDispatchList = removeIndex(util.GlobalDispatchList, i)
-			// since we just removed the last item, we should go back one index to keep it consistent
-			i--
+	enabled := util.GlobalDispatchList[:0]
+	for _, o := range util.GlobalDispatchList {
+		// an output that fails to initialize is disabled or misconfigured
+		if err := o.Initialize(ctx); err != nil {
+			continue
 		}
+		enabled = append(enabled, o)
 	}
+	util.GlobalDispatchList = enabled
 
 	// check to see if at least one output is specified
 	if len(util.GlobalDispatchList) == 0 {
@@ -103,7 +99,37 @@ func setupOutputs(ctx context.Context, resultChannel *chan util.DNSResult) error
 			}
 		}
 	})
-	return g.Wait()
+	err := g.Wait()
+	closeOutputs()
+	return err
+}
+
+// outputFlushTimeout bounds how long shutdown waits for outputs to write what
+// they still hold. It stays under the 4s emergency exit that follows SIGINT.
+const outputFlushTimeout = 3 * time.Second
+
+// closeOutputs waits for every output to finish its last write. Without it
+// the process exits while a final batch is still in flight.
+func closeOutputs() {
+	done := make(chan struct{})
+	go func() {
+		var wg sync.WaitGroup
+		for _, o := range util.GlobalDispatchList {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				o.Close()
+			}()
+		}
+		wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(outputFlushTimeout):
+		log.Warnf("outputs did not finish within %s, exiting anyway", outputFlushTimeout)
+	}
 }
 
 // vim: foldmethod=marker

@@ -21,6 +21,8 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -72,12 +74,24 @@ func init() {
 	if _, err := util.GlobalParser.AddGroup("parquet_output", "Parquet Output", &c); err != nil {
 		log.Fatalf("error adding output Module")
 	}
-	c.outputChannel = make(chan util.DNSResult, util.GeneralFlags.ResultChannelSize)
 	util.GlobalDispatchList = append(util.GlobalDispatchList, &c)
 
 }
 
 // initialize function should not block. otherwise the dispatcher will get stuck
+// parquetRunStamp is the UTC start time added to each run's file name.
+const parquetRunStamp = "20060102T150405Z"
+
+// parquetRunPath gives every start its own file, e.g. dns.parquet becomes
+// dns-20261130T234507Z.parquet. A parquet file cannot be appended to, so
+// reusing the configured path across restarts would corrupt it.
+func parquetRunPath(configured string, started time.Time) string {
+	extension := filepath.Ext(configured)
+	base := strings.TrimSuffix(configured, extension)
+
+	return base + "-" + started.UTC().Format(parquetRunStamp) + extension
+}
+
 func (config *parquetConfig) Initialize(ctx context.Context) error {
 	if config.ParquetOutputType > 0 && config.ParquetOutputType < 5 {
 		log.Info("Creating Parquet Output Channel")
@@ -107,7 +121,9 @@ func (config *parquetConfig) Initialize(ctx context.Context) error {
 		// }
 
 		var err error
-		config.writer, err = os.OpenFile(string(config.ParquetOutputPath), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+		runPath := parquetRunPath(string(config.ParquetOutputPath), time.Now())
+		log.Infof("Writing parquet to %s", runPath)
+		config.writer, err = os.OpenFile(runPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 		if err != nil {
 			log.Fatal(err)
 			return err
@@ -121,6 +137,8 @@ func (config *parquetConfig) Initialize(ctx context.Context) error {
 			parquet.CreatedBy("dnsmonster", "version", "build"),         //TODO: bring real values here
 		)
 
+		config.outputChannel = newOutputChannel()
+		config.closeChannel = make(chan bool)
 		go config.Output(ctx)
 	} else {
 		// we will catch this error in the dispatch loop and remove any output from the registry if they don't have the correct output type
@@ -212,7 +230,8 @@ func (config *parquetConfig) OutputWorker(ctx context.Context) {
 					Version:      data.Version,
 				})
 			}
-			if cnt%config.ParquetFlushBatchSize == 0 {
+			// >= also covers a batch size of 0, which a modulo would divide by
+			if len(dataArr) >= util.SafeUintToInt(config.ParquetFlushBatchSize) {
 				config.parquetWriterLock.Lock()
 				if n, err := config.parquetWriter.Write(dataArr); err != nil {
 					config.parquetSkipped.Inc(int64(n))

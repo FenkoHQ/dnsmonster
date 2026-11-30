@@ -59,12 +59,11 @@ func init() {
 	if _, err := util.GlobalParser.AddGroup("splunk_output", "Splunk Output", &c); err != nil {
 		log.Fatalf("error adding output Module")
 	}
-	c.outputChannel = make(chan util.DNSResult, util.GeneralFlags.ResultChannelSize)
 	util.GlobalDispatchList = append(util.GlobalDispatchList, &c)
 }
 
 // initialize function should not block. otherwise the dispatcher will get stuck
-func (spConfig splunkConfig) Initialize(ctx context.Context) error {
+func (spConfig *splunkConfig) Initialize(ctx context.Context) error {
 	var err error
 	spConfig.outputMarshaller, _, err = util.OutputFormatToMarshaller("json", "")
 	if err != nil {
@@ -74,6 +73,8 @@ func (spConfig splunkConfig) Initialize(ctx context.Context) error {
 
 	if spConfig.SplunkOutputType > 0 && spConfig.SplunkOutputType < 5 {
 		log.Info("Creating Splunk Output Channel")
+		spConfig.outputChannel = newOutputChannel()
+		spConfig.closeChannel = make(chan bool)
 		go spConfig.Output(ctx)
 	} else {
 		// we will catch this error in the dispatch loop and remove any output from the registry if they don't have the correct output type
@@ -178,6 +179,7 @@ func selectHealthyConnection() string {
 func (spConfig splunkConfig) Output(ctx context.Context) {
 	defer close(spConfig.closeChannel)
 	splunkFailed := metrics.GetOrRegisterCounter("splunkFailed", metrics.DefaultRegistry)
+	splunkDropped := metrics.GetOrRegisterCounter("splunkDropped", metrics.DefaultRegistry)
 
 	log.Infof("Connecting to Splunk endpoints")
 	spConfig.connectMultiSplunkRetry()
@@ -185,45 +187,59 @@ func (spConfig splunkConfig) Output(ctx context.Context) {
 	batch := make([]util.DNSResult, 0, spConfig.SplunkBatchSize)
 	ticker := time.NewTicker(spConfig.SplunkBatchDelay)
 
+	// markUnhealthy counts the batch as failed and demotes the connection
+	markUnhealthy := func(id string, conn splunkConnection) {
+		conn.Unhealthy++
+		splunkConnMu.Lock()
+		splunkConnectionList[id] = conn
+		splunkConnMu.Unlock()
+		splunkFailed.Inc(int64(len(batch)))
+	}
+
+	// send writes the batch to a healthy endpoint and keeps it on failure
+	send := func() {
+		healthyID := selectHealthyConnection()
+		splunkConnMu.RLock()
+		conn, ok := splunkConnectionList[healthyID]
+		splunkConnMu.RUnlock()
+
+		if !ok {
+			log.Warn("Splunk Connection not found")
+			splunkFailed.Inc(int64(len(batch)))
+			return
+		}
+
+		if conn.Client == nil {
+			log.Warnf("Splunk client is nil for endpoint %s, marking as unhealthy", healthyID)
+			markUnhealthy(healthyID, conn)
+			return
+		}
+
+		if err := spConfig.splunkSendData(conn.Client, batch); err != nil {
+			log.Warn(err)
+			log.Warnf("marking connection as unhealthy")
+			markUnhealthy(healthyID, conn)
+			return
+		}
+
+		batch = make([]util.DNSResult, 0, spConfig.SplunkBatchSize)
+	}
+
 	for {
 		select {
 		case data := <-spConfig.outputChannel:
 			if util.GeneralFlags.PacketLimit == 0 || len(batch) < util.GeneralFlags.PacketLimit {
 				batch = append(batch, data)
+			} else {
+				// --packetLimit caps the results kept per flush
+				splunkDropped.Inc(1)
 			}
 		case <-ctx.Done():
+			// send what the batch still holds
+			send()
 			return
 		case <-ticker.C:
-			healthyID := selectHealthyConnection()
-			splunkConnMu.RLock()
-			conn, ok := splunkConnectionList[healthyID]
-			splunkConnMu.RUnlock()
-			if ok {
-				if conn.Client == nil {
-					log.Warnf("Splunk client is nil for endpoint %s, marking as unhealthy", healthyID)
-					conn.Unhealthy++
-					splunkConnMu.Lock()
-					splunkConnectionList[healthyID] = conn
-					splunkConnMu.Unlock()
-					splunkFailed.Inc(int64(len(batch)))
-					continue
-				}
-				if err := spConfig.splunkSendData(conn.Client, batch); err != nil {
-					log.Warn(err)
-					log.Warnf("marking connection as unhealthy")
-					conn.Unhealthy++
-					splunkConnMu.Lock()
-					splunkConnectionList[healthyID] = conn
-					splunkConnMu.Unlock()
-					splunkFailed.Inc(int64(len(batch)))
-				} else {
-					batch = make([]util.DNSResult, 0, spConfig.SplunkBatchSize)
-				}
-			} else {
-				log.Warn("Splunk Connection not found")
-				splunkFailed.Inc(int64(len(batch)))
-			}
-
+			send()
 		}
 	}
 }

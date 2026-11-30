@@ -49,12 +49,11 @@ func init() {
 	if _, err := util.GlobalParser.AddGroup("psql_output", "PSQL Output", &c); err != nil {
 		log.Fatalf("error adding output Module")
 	}
-	c.outputChannel = make(chan util.DNSResult, util.GeneralFlags.ResultChannelSize)
 	util.GlobalDispatchList = append(util.GlobalDispatchList, &c)
 }
 
 // initialize function should not block. otherwise the dispatcher will get stuck
-func (psqConf psqlConfig) Initialize(ctx context.Context) error {
+func (psqConf *psqlConfig) Initialize(ctx context.Context) error {
 	var err error
 	psqConf.outputMarshaller, _, err = util.OutputFormatToMarshaller("json", "")
 	if err != nil {
@@ -64,6 +63,8 @@ func (psqConf psqlConfig) Initialize(ctx context.Context) error {
 
 	if psqConf.PsqlOutputType > 0 && psqConf.PsqlOutputType < 5 {
 		log.Info("Creating Psql Output Channel")
+		psqConf.outputChannel = newOutputChannel()
+		psqConf.closeChannel = make(chan bool)
 		go psqConf.Output(ctx)
 	} else {
 		// we will catch this error in the dispatch loop and remove any output from the registry if they don't have the correct output type
@@ -120,23 +121,47 @@ func (psqConf psqlConfig) Output(ctx context.Context) {
 	wg.Wait()
 }
 
+// psqlRetryDelay is the pause between two connection attempts.
+const psqlRetryDelay = 5 * time.Second
+
+// connectPsqlRetry keeps trying until PostgreSQL answers. It returns nil only
+// when ctx ends first.
+func (psqConf psqlConfig) connectPsqlRetry(ctx context.Context) *pgxpool.Pool {
+	tick := time.NewTicker(psqlRetryDelay)
+	defer tick.Stop()
+
+	for {
+		if conn := psqConf.connectPsql(ctx); conn != nil {
+			return conn
+		}
+
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
 func (psqConf psqlConfig) OutputWorker(ctx context.Context) {
 	psqlSkipped := metrics.GetOrRegisterCounter("psqlSkipped", metrics.DefaultRegistry)
 	psqlSentToOutput := metrics.GetOrRegisterCounter("psqlSentToOutput", metrics.DefaultRegistry)
 	psqlFailed := metrics.GetOrRegisterCounter("psqlFailed", metrics.DefaultRegistry)
 
-	c := uint(0)
+	conn := psqConf.connectPsqlRetry(ctx)
+	// shutdown started before PostgreSQL was reachable
+	if conn == nil {
+		return
+	}
+	defer conn.Close()
 
-	conn := psqConf.connectPsql(ctx)
-
-	ticker := time.NewTicker(time.Second * 5)
-	div := 0
-	if psqConf.PsqlBatchDelay > 0 {
-		psqConf.PsqlBatchSize = 1
-		div = -1
-		ticker = time.NewTicker(psqConf.PsqlBatchDelay)
-	} else {
-		ticker.Stop()
+	// A non-zero delay flushes on a timer and ignores the batch size.
+	var flushTimer <-chan time.Time
+	flushBySize := psqConf.PsqlBatchDelay == 0
+	if !flushBySize {
+		ticker := time.NewTicker(psqConf.PsqlBatchDelay)
+		defer ticker.Stop()
+		flushTimer = ticker.C
 	}
 
 	batch := new(pgx.Batch)
@@ -145,15 +170,36 @@ func (psqConf psqlConfig) OutputWorker(ctx context.Context) {
 		Class, Type, Edns0Present, DoBit, FullQuery, ResponseCode, Question, Size)
 		VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17);`, psqConf.PsqlTable)
 
-	timeoutContext, cancel := context.WithTimeout(ctx, psqConf.PsqlBatchTimeout)
-	defer cancel()
+	// send writes the queued rows and starts the next batch
+	send := func() {
+		rows := batch.Len()
+		if rows == 0 {
+			return
+		}
+
+		// Each batch gets its own deadline. It ignores the cancellation of
+		// ctx so the last batch still goes out during shutdown.
+		sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), psqConf.PsqlBatchTimeout)
+		defer cancel()
+
+		br := conn.SendBatch(sendCtx, batch)
+		_, execErr := br.Exec()
+		// Close hands the connection back to the pool
+		err := errors.Join(execErr, br.Close())
+
+		if err != nil {
+			log.Errorf("Error while executing batch: %v", err)
+			psqlFailed.Inc(int64(rows))
+		} else {
+			psqlSentToOutput.Inc(int64(rows))
+		}
+		batch = new(pgx.Batch)
+	}
 
 	for {
 		select {
 		case data := <-psqConf.outputChannel:
 			for _, dnsQuery := range data.DNS.Question {
-
-				c++
 				if util.CheckIfWeSkip(psqConf.PsqlOutputType, dnsQuery.Name) {
 					psqlSkipped.Inc(1)
 					continue
@@ -196,32 +242,14 @@ func (psqConf psqlConfig) OutputWorker(ctx context.Context) {
 					data.PacketLength,
 				)
 
-				if util.SafeUintToInt(c%psqConf.PsqlBatchSize) == div { // this block will never reach if batch delay is enabled
-					br := conn.SendBatch(timeoutContext, batch)
-					_, err := br.Exec()
-					if err != nil {
-						log.Errorf("Error while executing batch: %v", err)
-						psqlFailed.Inc(int64(c))
-					} else {
-						psqlSentToOutput.Inc(int64(c))
-					}
-					c = 0
-					batch = new(pgx.Batch)
+				if flushBySize && batch.Len() >= util.SafeUintToInt(psqConf.PsqlBatchSize) {
+					send()
 				}
-
 			}
-		case <-ticker.C:
-			br := conn.SendBatch(timeoutContext, batch)
-			_, err := br.Exec()
-			if err != nil {
-				log.Errorf("Error while executing batch: %v", err)
-				psqlFailed.Inc(int64(c))
-			} else {
-				psqlSentToOutput.Inc(int64(c))
-			}
-			c = 0
-			batch = new(pgx.Batch)
+		case <-flushTimer:
+			send()
 		case <-ctx.Done():
+			send()
 			return
 		}
 	}

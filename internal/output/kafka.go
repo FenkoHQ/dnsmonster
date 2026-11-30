@@ -37,7 +37,7 @@ import (
 type kafkaConfig struct {
 	KafkaOutputType         uint          `long:"kafkaoutputtype"             ini-name:"kafkaoutputtype"             env:"DNSMONSTER_KAFKAOUTPUTTYPE"             default:"0"                                                       description:"What should be written to kafka. options:\n;\t0: Disable Output\n;\t1: Enable Output without any filters\n;\t2: Enable Output and apply skipdomains logic\n;\t3: Enable Output and apply allowdomains logic\n;\t4: Enable Output and apply both skip and allow domains logic"         choice:"0" choice:"1" choice:"2" choice:"3" choice:"4"`
 	KafkaOutputBroker       []string      `long:"kafkaoutputbroker"           ini-name:"kafkaoutputbroker"           env:"DNSMONSTER_KAFKAOUTPUTBROKER"           default:""                                                        description:"kafka broker address(es), example: 127.0.0.1:9092. Used if kafkaOutputType is not none"`
-	kafkaSASLCredentials    string        `long:"kafkasaslcredentials"        ini-name:"kafkasaslcredentials"        env:"DNSMONSTER_KAFKASASLCREDENTIALS"        default:""                                                        description:"kafka SASL credentials, example: username:password. only plain SASL is supported"`
+	KafkaSASLCredentials    string        `long:"kafkasaslcredentials"        ini-name:"kafkasaslcredentials"        env:"DNSMONSTER_KAFKASASLCREDENTIALS"        default:""                                                        description:"kafka SASL credentials, example: username:password. only plain SASL is supported"`
 	KafkaOutputTopic        string        `long:"kafkaoutputtopic"            ini-name:"kafkaoutputtopic"            env:"DNSMONSTER_KAFKAOUTPUTTOPIC"            default:"dnsmonster"                                              description:"Kafka topic for logging"`
 	KafkaBatchSize          uint          `long:"kafkabatchsize"              ini-name:"kafkabatchsize"              env:"DNSMONSTER_KAFKABATCHSIZE"              default:"1000"                                                    description:"Minimum capacity of the cache array used to send data to Kafka"`
 	KafkaOutputFormat       string        `long:"kafkaoutputformat"           ini-name:"kafkaoutputformat"           env:"DNSMONSTER_KAFKAOUTPUTFORMAT"           default:"json"                                                    description:"Output format. options:json, gob. "                                                                                                                                               choice:"json" choice:"gob"`
@@ -59,12 +59,11 @@ func init() {
 	if _, err := util.GlobalParser.AddGroup("kafka_output", "Kafka Output", &c); err != nil {
 		log.Fatalf("error adding output Module")
 	}
-	c.outputChannel = make(chan util.DNSResult, util.GeneralFlags.ResultChannelSize)
 	util.GlobalDispatchList = append(util.GlobalDispatchList, &c)
 }
 
 // initialize function should not block. otherwise the dispatcher will get stuck
-func (kafConfig kafkaConfig) Initialize(ctx context.Context) error {
+func (kafConfig *kafkaConfig) Initialize(ctx context.Context) error {
 	var err error
 	kafConfig.outputMarshaller, _, err = util.OutputFormatToMarshaller(kafConfig.KafkaOutputFormat, "")
 	if err != nil {
@@ -74,6 +73,8 @@ func (kafConfig kafkaConfig) Initialize(ctx context.Context) error {
 
 	if kafConfig.KafkaOutputType > 0 && kafConfig.KafkaOutputType < 5 {
 		log.Info("Creating Kafka Output Channel")
+		kafConfig.outputChannel = newOutputChannel()
+		kafConfig.closeChannel = make(chan bool)
 		go kafConfig.Output(ctx)
 	} else {
 		// we will catch this error in the dispatch loop and remove any output from the registry if they don't have the correct output type
@@ -126,16 +127,16 @@ func (kafConfig kafkaConfig) getWriter() *kafka.Writer {
 		transport.TLS = tlsConfig
 	}
 
-	if kafConfig.kafkaSASLCredentials != "" {
-		creds := strings.Split(kafConfig.kafkaSASLCredentials, ":")
+	if kafConfig.KafkaSASLCredentials != "" {
+		creds := strings.Split(kafConfig.KafkaSASLCredentials, ":")
 		if len(creds) != 2 {
 			log.Errorf("Could not parse kafka SASL credentials (expected username:password format)")
+		} else {
+			transport.SASL = plain.Mechanism{
+				Username: creds[0],
+				Password: creds[1],
+			}
 		}
-		mechanism := plain.Mechanism{
-			Username: creds[0],
-			Password: creds[1],
-		}
-		transport.SASL = mechanism
 	}
 	kWriter := &kafka.Writer{
 		Addr:         kafka.TCP(kafConfig.KafkaOutputBroker...),
