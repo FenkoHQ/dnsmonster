@@ -18,6 +18,7 @@ package util
 import (
 	"encoding/binary"
 	"fmt"
+	"net"
 	"reflect"
 )
 
@@ -76,19 +77,35 @@ func formatCsvRow(csvrow csvRow) []byte {
 	))
 }
 
+// ipv6PrefixLen is how much of an IPv6 address fits the integer column.
+const ipv6PrefixLen = 8
+
+// ipToUint64 turns an address into its integer form: all of an IPv4 address,
+// the first 64 bits of an IPv6 one. A missing address, which dnstap allows,
+// becomes 0.
+func ipToUint64(ip net.IP, ipVersion uint8) uint64 {
+	if ipVersion == 4 {
+		ip4 := ip.To4()
+		if ip4 == nil {
+			return 0
+		}
+		return uint64(binary.BigEndian.Uint32(ip4))
+	}
+
+	if len(ip) < ipv6PrefixLen {
+		return 0
+	}
+	// limitation of clickhouse-go doesn't let us go more than 64 bits for ipv6 at the moment
+	return binary.BigEndian.Uint64(ip[:ipv6PrefixLen])
+}
+
 func (c csvOutput) Marshal(d DNSResult) []byte {
 	if len(d.DNS.Question) == 0 {
 		return nil
 	}
 	// the integer version of the IP is much more useful in Machine learning than the string
-	var SrcIP, DstIP uint64
-	if d.IPVersion == 4 {
-		SrcIP = uint64(binary.BigEndian.Uint32(d.SrcIP))
-		DstIP = uint64(binary.BigEndian.Uint32(d.DstIP))
-	} else {
-		SrcIP = binary.BigEndian.Uint64(d.SrcIP[:8]) // limitation of clickhouse-go doesn't let us go more than 64 bits for ipv6 at the moment
-		DstIP = binary.BigEndian.Uint64(d.DstIP[:8])
-	}
+	SrcIP := ipToUint64(d.SrcIP, d.IPVersion)
+	DstIP := ipToUint64(d.DstIP, d.IPVersion)
 
 	// calculating the protocol number in integer
 	protocolNumber := 0

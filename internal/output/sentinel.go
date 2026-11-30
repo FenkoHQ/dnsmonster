@@ -52,12 +52,11 @@ func init() {
 	if _, err := util.GlobalParser.AddGroup("sentinel_output", "Microsoft Sentinel Output", &c); err != nil {
 		log.Fatalf("error adding output Module")
 	}
-	c.outputChannel = make(chan util.DNSResult, util.GeneralFlags.ResultChannelSize)
 	util.GlobalDispatchList = append(util.GlobalDispatchList, &c)
 }
 
 // initialize function should not block. otherwise the dispatcher will get stuck
-func (seConfig sentinelConfig) Initialize(ctx context.Context) error {
+func (seConfig *sentinelConfig) Initialize(ctx context.Context) error {
 	var err error
 	seConfig.outputMarshaller, _, err = util.OutputFormatToMarshaller("json", "")
 	if err != nil {
@@ -67,6 +66,8 @@ func (seConfig sentinelConfig) Initialize(ctx context.Context) error {
 
 	if seConfig.SentinelOutputType > 0 && seConfig.SentinelOutputType < 5 {
 		log.Info("Creating Sentinel Output Channel")
+		seConfig.outputChannel = newOutputChannel()
+		seConfig.closeChannel = make(chan bool)
 		go seConfig.Output(ctx)
 	} else {
 		// we will catch this error in the dispatch loop and remove any output from the registry if they don't have the correct output type
@@ -162,7 +163,7 @@ func (seConfig sentinelConfig) sendBatch(batch string, count int) {
 			sentinelFailed.Inc(int64(count))
 			return
 		}
-		client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
+		client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}, Timeout: httpSendTimeout}
 		res, err = client.Do(req)
 		if err != nil {
 			log.Errorf("Failed to send batch via proxy: %v", err)
@@ -170,7 +171,7 @@ func (seConfig sentinelConfig) sendBatch(batch string, count int) {
 			return
 		}
 	} else {
-		res, err = http.DefaultClient.Do(req)
+		res, err = httpClient.Do(req)
 		if err != nil {
 			log.Errorf("Failed to send batch: %v", err)
 			sentinelFailed.Inc(int64(count))
@@ -207,6 +208,9 @@ func (seConfig sentinelConfig) Output(ctx context.Context) {
 	}
 
 	flushBatch := func() {
+		if cnt == 0 {
+			return
+		}
 		s := batch.String()
 		s = strings.TrimSuffix(s, ",")
 		s += "]"
@@ -229,13 +233,16 @@ func (seConfig sentinelConfig) Output(ctx context.Context) {
 				cnt++
 				batch.Write(seConfig.outputMarshaller.Marshal(data))
 				batch.WriteString(",")
-				if util.SafeUintToInt(cnt%seConfig.SentinelBatchSize) == div {
+				// div is -1 when a batch delay replaces the batch size
+				if div == 0 && cnt >= seConfig.SentinelBatchSize {
 					flushBatch()
 				}
 			}
 		case <-ticker.C:
 			flushBatch()
 		case <-ctx.Done():
+			// send what the batch still holds
+			flushBatch()
 			return
 		}
 	}

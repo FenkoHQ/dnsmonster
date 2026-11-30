@@ -47,12 +47,11 @@ func init() {
 	if _, err := util.GlobalParser.AddGroup("victoria_output", "Victoria Logs Output", &c); err != nil {
 		log.Fatalf("error adding output Module")
 	}
-	c.outputChannel = make(chan util.DNSResult, util.GeneralFlags.ResultChannelSize)
 	util.GlobalDispatchList = append(util.GlobalDispatchList, &c)
 }
 
 // initialize function should not block. otherwise the dispatcher will get stuck
-func (viConfig victoriaConfig) Initialize(ctx context.Context) error {
+func (viConfig *victoriaConfig) Initialize(ctx context.Context) error {
 	var err error
 	viConfig.outputMarshaller, _, err = util.OutputFormatToMarshaller("json-ocsf", "")
 	if err != nil {
@@ -62,6 +61,8 @@ func (viConfig victoriaConfig) Initialize(ctx context.Context) error {
 
 	if viConfig.VictoriaOutputType > 0 && viConfig.VictoriaOutputType < 5 {
 		log.Info("Creating Victoria Output Channel")
+		viConfig.outputChannel = newOutputChannel()
+		viConfig.closeChannel = make(chan bool)
 		go viConfig.Output(ctx)
 	} else {
 		// we will catch this error in the dispatch loop and remove any output from the registry if they don't have the correct output type
@@ -105,7 +106,7 @@ func (viConfig victoriaConfig) sendBatch(batch string, count int) {
 			victoriaFailed.Inc(int64(count))
 			return
 		}
-		client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
+		client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}, Timeout: httpSendTimeout}
 		res, err = client.Do(req)
 		if err != nil {
 			log.Errorf("Failed to send batch via proxy: %v", err)
@@ -113,7 +114,7 @@ func (viConfig victoriaConfig) sendBatch(batch string, count int) {
 			return
 		}
 	} else {
-		res, err = http.DefaultClient.Do(req)
+		res, err = httpClient.Do(req)
 		if err != nil {
 			log.Errorf("Failed to send batch: %v", err)
 			victoriaFailed.Inc(int64(count))
@@ -148,6 +149,9 @@ func (viConfig victoriaConfig) victoriaOutputWorker(ctx context.Context) {
 	}
 
 	flushBatch := func() {
+		if cnt == 0 {
+			return
+		}
 		s := strings.TrimSuffix(batch.String(), "\n")
 		viConfig.sendBatch(s, util.SafeUintToInt(cnt))
 		batch.Reset()
@@ -157,6 +161,8 @@ func (viConfig victoriaConfig) victoriaOutputWorker(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			// send what the batch still holds
+			flushBatch()
 			return
 		case data := <-viConfig.outputChannel:
 			for _, dnsQuery := range data.DNS.Question {
@@ -169,7 +175,8 @@ func (viConfig victoriaConfig) victoriaOutputWorker(ctx context.Context) {
 				cnt++
 				batch.Write(viConfig.outputMarshaller.Marshal(data))
 				batch.WriteString("\n")
-				if util.SafeUintToInt(cnt%viConfig.VictoriaBatchSize) == div {
+				// div is -1 when a batch delay replaces the batch size
+				if div == 0 && cnt >= viConfig.VictoriaBatchSize {
 					flushBatch()
 				}
 			}

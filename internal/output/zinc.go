@@ -48,7 +48,6 @@ func init() {
 	if _, err := util.GlobalParser.AddGroup("zinc_output", "Zinc Output", &c); err != nil {
 		log.Fatalf("error adding output Module")
 	}
-	c.outputChannel = make(chan util.DNSResult, util.GeneralFlags.ResultChannelSize)
 	util.GlobalDispatchList = append(util.GlobalDispatchList, &c)
 }
 
@@ -64,6 +63,8 @@ func (zConfig *zincConfig) Initialize(ctx context.Context) error {
 
 	if zConfig.ZincOutputType > 0 && zConfig.ZincOutputType < 5 {
 		log.Info("Creating Zinc Output Channel")
+		zConfig.outputChannel = newOutputChannel()
+		zConfig.closeChannel = make(chan bool)
 		go zConfig.Output(ctx)
 	} else {
 		// we will catch this error in the dispatch loop and remove any output from the registry if they don't have the correct output type
@@ -105,43 +106,54 @@ func (zConfig zincConfig) Output(ctx context.Context) {
 
 	itemPrefix := fmt.Sprintf(`{ "index" : { "_index" : "%s" } }`, zConfig.ZincOutputIndex)
 
+	zincSkipped := metrics.GetOrRegisterCounter("zincSkipped", metrics.DefaultRegistry)
+	zincDropped := metrics.GetOrRegisterCounter("zincDropped", metrics.DefaultRegistry)
+
+	// flush sends what the batch holds and starts the next one
+	flush := func() {
+		if c == 0 {
+			return
+		}
+		if err := zConfig.zincSendData(ctx, client, batch); err != nil {
+			log.Info(err)
+		}
+		client = zConfig.connectzinc(ctx)
+		batch = make([]byte, 0, zConfig.ZincBatchSize)
+		c = 0
+	}
+
 	defer close(zConfig.closeChannel)
 	for {
 		select {
 		case data := <-zConfig.outputChannel:
-			c++
-			if util.GeneralFlags.PacketLimit == 0 || len(batch) < util.GeneralFlags.PacketLimit {
-				batch = append(batch, []byte(itemPrefix)...)
-				batch = append(batch, '\n')
-				batch = append(batch, zConfig.outputMarshaller.Marshal(data)...)
-				// add a newline to the end of the batch
-				batch = append(batch, '\n')
+			if skipsResult(zConfig.ZincOutputType, data) {
+				zincSkipped.Inc(1)
+				continue
 			}
+
+			// --packetLimit caps the results kept per flush
+			if util.GeneralFlags.PacketLimit != 0 && c >= util.GeneralFlags.PacketLimit {
+				zincDropped.Inc(1)
+				continue
+			}
+
+			c++
+			batch = append(batch, []byte(itemPrefix)...)
+			batch = append(batch, '\n')
+			batch = append(batch, zConfig.outputMarshaller.Marshal(data)...)
+			// add a newline to the end of the batch
+			batch = append(batch, '\n')
 			if c >= util.SafeUintToInt(zConfig.ZincBatchSize) {
-				// Batch size is reached first, flush and stop the timer
-				if err := zConfig.zincSendData(ctx, client, batch); err != nil {
-					log.Info(err)
-				}
-				client = zConfig.connectzinc(ctx)
-				batch = make([]byte, 0, zConfig.ZincBatchSize)
-				ticker.Stop()
-				// } else if !ticker.Stop() {
-				// 	// Timer is not already stopped, so reset it
-				// 	ticker.Reset(zConfig.ZincBatchDelay)
+				// Batch size is reached first, flush and restart the timer
+				flush()
+				ticker.Reset(zConfig.ZincBatchDelay)
 			}
 
 		case <-ctx.Done():
+			flush()
 			return
 		case <-ticker.C:
-			if c > 0 {
-				if err := zConfig.zincSendData(ctx, client, batch); err != nil {
-					log.Info(err)
-				}
-				client = zConfig.connectzinc(ctx)
-				batch = make([]byte, 0, zConfig.ZincBatchSize)
-				c = 0
-			}
-
+			flush()
 		}
 	}
 }

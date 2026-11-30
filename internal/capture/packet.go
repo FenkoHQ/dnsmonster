@@ -29,40 +29,66 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+const (
+	ipVersion4 = 4
+	ipVersion6 = 6
+)
+
+// maskIPs applies --maskSize4 or --maskSize6 to both ends of a flow,
+// e.g. a mask size of 24 turns 10.1.2.3 into 10.1.2.0.
+func maskIPs(ipVersion uint8, src, dst net.IP) (net.IP, net.IP) {
+	maskSize := util.GeneralFlags.MaskSize4
+	bitSize := 8 * net.IPv4len
+	if ipVersion == ipVersion6 {
+		maskSize = util.GeneralFlags.MaskSize6
+		bitSize = 8 * net.IPv6len
+	}
+
+	mask := net.CIDRMask(maskSize, bitSize)
+	return src.Mask(mask), dst.Mask(mask)
+}
+
+// isDNSPort reports whether either end of a flow is on the monitored --port.
+func (config *captureConfig) isDNSPort(src, dst uint16) bool {
+	port := util.SafeUintToUint16(config.Port)
+	return src == port || dst == port
+}
+
 func (config *captureConfig) processTransport(foundLayerTypes *[]gopacket.LayerType, udp *layers.UDP, tcp *layers.TCP, flow gopacket.Flow, timestamp time.Time, IPVersion uint8, SrcIP, DstIP net.IP) {
 	for _, layerType := range *foundLayerTypes {
 		switch layerType {
 		case layers.LayerTypeUDP:
-			if uint16(udp.DstPort) == util.SafeUintToUint16(config.Port) || uint16(udp.SrcPort) == util.SafeUintToUint16(config.Port) {
-				msg := mkdns.Msg{}
-				err := msg.Unpack(udp.Payload)
-				// Process if no error or truncated, as it will have most of the information it have available
-				if err == nil {
-					MaskSize := util.GeneralFlags.MaskSize4
-					BitSize := 8 * net.IPv4len
-					if IPVersion == 6 {
-						MaskSize = util.GeneralFlags.MaskSize6
-						BitSize = 8 * net.IPv6len
-					}
-					config.resultChannel <- util.DNSResult{
-						Timestamp: timestamp,
-						DNS:       msg, IPVersion: IPVersion, SrcIP: SrcIP.Mask(net.CIDRMask(MaskSize, BitSize)),
-						DstIP:        DstIP.Mask(net.CIDRMask(MaskSize, BitSize)),
-						DstPort:      uint16(udp.DstPort),
-						Protocol:     "udp",
-						PacketLength: util.SafeIntToUint16(len(udp.Payload)),
-						SrcPort:      uint16(udp.SrcPort),
-					}
-				}
+			if !config.isDNSPort(uint16(udp.SrcPort), uint16(udp.DstPort)) {
+				continue
+			}
+
+			msg := mkdns.Msg{}
+			if err := msg.Unpack(udp.Payload); err != nil {
+				continue
+			}
+
+			maskedSrc, maskedDst := maskIPs(IPVersion, SrcIP, DstIP)
+			config.resultChannel <- util.DNSResult{
+				Timestamp:    timestamp,
+				DNS:          msg,
+				IPVersion:    IPVersion,
+				SrcIP:        maskedSrc,
+				DstIP:        maskedDst,
+				DstPort:      uint16(udp.DstPort),
+				Protocol:     "udp",
+				PacketLength: util.SafeIntToUint16(len(udp.Payload)),
+				SrcPort:      uint16(udp.SrcPort),
 			}
 		case layers.LayerTypeTCP:
-			if uint16(tcp.SrcPort) == util.SafeUintToUint16(config.Port) || uint16(tcp.DstPort) == util.SafeUintToUint16(config.Port) {
-				config.tcpAssembly <- tcpPacket{
-					IPVersion: IPVersion,
-					tcp:       *tcp,
-					timestamp: timestamp,
-					flow:      flow,
-				}
+			if !config.isDNSPort(uint16(tcp.SrcPort), uint16(tcp.DstPort)) {
+				continue
+			}
+
+			config.tcpAssembly <- tcpPacket{
+				IPVersion: IPVersion,
+				tcp:       *tcp,
+				timestamp: timestamp,
+				flow:      flow,
 			}
 		}
 	}
@@ -97,6 +123,18 @@ func (config *captureConfig) inputHandlerWorker(ctx context.Context, p chan *raw
 	}
 
 	parser := gopacket.NewDecodingLayerParser(startLayer, decodeLayers...)
+
+	// The parser stops at the first layer it has no decoder for. That is the
+	// DNS payload of every UDP packet on port 53, which miekg/dns parses
+	// later, so it must not count as a decoding error.
+	parser.IgnoreUnsupported = true
+
+	// Linux cooked captures (`tcpdump -i any`) carry a 16-byte pseudo header
+	// where Ethernet would be, so they need their own entry point.
+	var cooked layers.LinuxSLL
+	cookedParser := gopacket.NewDecodingLayerParser(layers.LayerTypeLinuxSLL, &cooked, &vlan, &ip4, &ip6, &udp, &tcp)
+	cookedParser.IgnoreUnsupported = true
+
 	foundLayerTypes := []gopacket.LayerType{}
 	for {
 		select {
@@ -105,7 +143,12 @@ func (config *captureConfig) inputHandlerWorker(ctx context.Context, p chan *raw
 			if timestamp.IsZero() {
 				timestamp = time.Now()
 			}
-			if err := parser.DecodeLayers(packet.bytes, &foundLayerTypes); err != nil {
+			packetParser := parser
+			if packet.linkType == layers.LinkTypeLinuxSLL {
+				packetParser = cookedParser
+			}
+
+			if err := packetParser.DecodeLayers(packet.bytes, &foundLayerTypes); err != nil {
 				log.Debugf("Error decoding layers: %v", err)
 				decodingErrors.Inc(1)
 			}
@@ -122,7 +165,7 @@ func (config *captureConfig) inputHandlerWorker(ctx context.Context, p chan *raw
 						}
 					} else {
 						// log.Infof("packet %v coming to %p\n", timestamp, &encoder)
-						config.processTransport(&foundLayerTypes, &udp, &tcp, ip4.NetworkFlow(), timestamp, 4, ip4.SrcIP, ip4.DstIP)
+						config.processTransport(&foundLayerTypes, &udp, &tcp, ip4.NetworkFlow(), timestamp, ipVersion4, ip4.SrcIP, ip4.DstIP)
 					}
 				case layers.LayerTypeIPv6:
 					// Store the packet metadata
@@ -137,7 +180,7 @@ func (config *captureConfig) inputHandlerWorker(ctx context.Context, p chan *raw
 							}
 						}
 					} else {
-						config.processTransport(&foundLayerTypes, &udp, &tcp, ip6.NetworkFlow(), timestamp, 6, ip6.SrcIP, ip6.DstIP)
+						config.processTransport(&foundLayerTypes, &udp, &tcp, ip6.NetworkFlow(), timestamp, ipVersion6, ip6.SrcIP, ip6.DstIP)
 					}
 				}
 			}
@@ -180,22 +223,19 @@ func (config *captureConfig) StartPacketDecoder(ctx context.Context) error {
 		select {
 		case data := <-config.tcpReturnChannel:
 			msg := mkdns.Msg{}
-			if err := msg.Unpack(data.data); err == nil {
-				MaskSize := util.GeneralFlags.MaskSize4
-				BitSize := 8 * net.IPv4len
-				if data.IPVersion == 6 {
-					MaskSize = util.GeneralFlags.MaskSize6
-					BitSize = 8 * net.IPv6len
-				}
-				config.resultChannel <- util.DNSResult{
-					Timestamp:    data.timestamp,
-					DNS:          msg,
-					IPVersion:    data.IPVersion,
-					SrcIP:        data.SrcIP.Mask(net.CIDRMask(MaskSize, BitSize)),
-					DstIP:        data.DstIP.Mask(net.CIDRMask(MaskSize, BitSize)),
-					Protocol:     "tcp",
-					PacketLength: util.SafeIntToUint16(len(data.data)),
-				}
+			if err := msg.Unpack(data.data); err != nil {
+				break
+			}
+
+			maskedSrc, maskedDst := maskIPs(data.IPVersion, data.SrcIP, data.DstIP)
+			config.resultChannel <- util.DNSResult{
+				Timestamp:    data.timestamp,
+				DNS:          msg,
+				IPVersion:    data.IPVersion,
+				SrcIP:        maskedSrc,
+				DstIP:        maskedDst,
+				Protocol:     "tcp",
+				PacketLength: util.SafeIntToUint16(len(data.data)),
 			}
 		case packet := <-config.ip4DefrggerReturn:
 			// Packet was defragged, parse the remaining data
@@ -207,7 +247,7 @@ func (config *captureConfig) StartPacketDecoder(ctx context.Context) error {
 				// Protocol not supported
 				break
 			}
-			config.processTransport(&foundLayerTypes, &udp, &tcp, packet.ip.NetworkFlow(), packet.timestamp, 4, packet.ip.SrcIP, packet.ip.DstIP)
+			config.processTransport(&foundLayerTypes, &udp, &tcp, packet.ip.NetworkFlow(), packet.timestamp, ipVersion4, packet.ip.SrcIP, packet.ip.DstIP)
 		case packet := <-config.ip6DefrggerReturn:
 			// Packet was defragged, parse the remaining data
 			if packet.ip.NextHeader == layers.IPProtocolUDP {
@@ -218,7 +258,7 @@ func (config *captureConfig) StartPacketDecoder(ctx context.Context) error {
 				// Protocol not supported
 				break
 			}
-			config.processTransport(&foundLayerTypes, &udp, &tcp, packet.ip.NetworkFlow(), packet.timestamp, 6, packet.ip.SrcIP, packet.ip.DstIP)
+			config.processTransport(&foundLayerTypes, &udp, &tcp, packet.ip.NetworkFlow(), packet.timestamp, ipVersion6, packet.ip.SrcIP, packet.ip.DstIP)
 		case <-ctx.Done():
 			return nil
 		}

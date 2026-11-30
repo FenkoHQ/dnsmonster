@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 
 	"github.com/gopacket/gopacket"
+	"github.com/gopacket/gopacket/layers"
 	"github.com/gopacket/gopacket/pcapgo"
 	log "github.com/sirupsen/logrus"
 )
@@ -90,6 +91,10 @@ func (h *pcapFileHandle) Close() {
 	if c, ok := h.file.(io.Closer); ok {
 		c.Close()
 	}
+}
+
+func (h *pcapFileHandle) LinkType() layers.LinkType {
+	return h.reader.LinkType()
 }
 
 func (h *pcapFileHandle) Stat() (uint, uint, error) {

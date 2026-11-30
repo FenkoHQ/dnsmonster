@@ -103,67 +103,6 @@ func TestSampleRatioParsing(t *testing.T) {
 	}
 }
 
-func TestRatioSampling(t *testing.T) {
-	tests := []struct {
-		name         string
-		ratioA       int
-		ratioB       int
-		packetCount  int
-		wantAccepted int
-	}{
-		{
-			name:         "1:1 ratio - accept all",
-			ratioA:       1,
-			ratioB:       1,
-			packetCount:  100,
-			wantAccepted: 100,
-		},
-		{
-			name:         "1:10 ratio - accept roughly 10%",
-			ratioA:       1,
-			ratioB:       10,
-			packetCount:  100,
-			wantAccepted: 11, // Due to the modulo logic, it actually accepts 11
-		},
-		{
-			name:         "1:100 ratio - accept roughly 1%",
-			ratioA:       1,
-			ratioB:       100,
-			packetCount:  1000,
-			wantAccepted: 11, // Due to the modulo logic
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			accepted := 0
-			ratioCnt := 0
-
-			for i := 0; i < tt.packetCount; i++ {
-				skipForRatio := false
-				if tt.ratioA != tt.ratioB {
-					ratioCnt++
-					if ratioCnt%tt.ratioB > tt.ratioA {
-						if ratioCnt > tt.ratioB*tt.ratioA {
-							ratioCnt = 0
-						}
-						skipForRatio = true
-					}
-				}
-
-				if !skipForRatio {
-					accepted++
-				}
-			}
-
-			// Allow for slight variance in the sampling
-			if accepted != tt.wantAccepted {
-				t.Logf("Accepted %d packets, expected %d (this may be expected due to sampling logic)", accepted, tt.wantAccepted)
-			}
-		})
-	}
-}
-
 func TestDedupHashTable(t *testing.T) {
 	dedupTable := make(map[uint64]bool)
 
@@ -356,3 +295,35 @@ func BenchmarkDedupLookup(b *testing.B) {
 }
 
 // vim: foldmethod=marker
+
+// TestRatioSamplerKeepsExactShare checks --sampleRatio a:b keeps exactly a of
+// every b packets, e.g. 1:100 over 1000 packets keeps 10.
+func TestRatioSamplerKeepsExactShare(t *testing.T) {
+	tests := []struct {
+		keep     int
+		outOf    int
+		packets  int
+		wantKept int
+	}{
+		{keep: 1, outOf: 1, packets: 100, wantKept: 100},
+		{keep: 1, outOf: 10, packets: 100, wantKept: 10},
+		{keep: 1, outOf: 100, packets: 1000, wantKept: 10},
+		{keep: 3, outOf: 10, packets: 1000, wantKept: 300},
+		{keep: 0, outOf: 10, packets: 100, wantKept: 0},
+	}
+
+	for _, tt := range tests {
+		sampling := ratioSampler{keep: tt.keep, outOf: tt.outOf}
+
+		kept := 0
+		for i := 0; i < tt.packets; i++ {
+			if !sampling.skip() {
+				kept++
+			}
+		}
+
+		if kept != tt.wantKept {
+			t.Errorf("ratio %d:%d kept %d of %d packets, want %d", tt.keep, tt.outOf, kept, tt.packets, tt.wantKept)
+		}
+	}
+}

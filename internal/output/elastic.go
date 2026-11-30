@@ -45,12 +45,11 @@ func init() {
 	if _, err := util.GlobalParser.AddGroup("elastic_output", "Elastic Output", &c); err != nil {
 		log.Fatalf("error adding output Module")
 	}
-	c.outputChannel = make(chan util.DNSResult, util.GeneralFlags.ResultChannelSize)
 	util.GlobalDispatchList = append(util.GlobalDispatchList, &c)
 }
 
 // initialize function should not block. otherwise the dispatcher will get stuck
-func (esConfig elasticConfig) Initialize(ctx context.Context) error {
+func (esConfig *elasticConfig) Initialize(ctx context.Context) error {
 	var err error
 	esConfig.outputMarshaller, _, err = util.OutputFormatToMarshaller("json", "")
 	if err != nil {
@@ -60,6 +59,8 @@ func (esConfig elasticConfig) Initialize(ctx context.Context) error {
 
 	if esConfig.ElasticOutputType > 0 && esConfig.ElasticOutputType < 5 {
 		log.Info("Creating Elastic Output Channel")
+		esConfig.outputChannel = newOutputChannel()
+		esConfig.closeChannel = make(chan bool)
 		go esConfig.Output(ctx)
 	} else {
 		// we will catch this error in the dispatch loop and remove any output from the registry if they don't have the correct output type
@@ -138,6 +139,7 @@ func (esConfig elasticConfig) Output(ctx context.Context) {
 		return
 	}
 	batch := make([]util.DNSResult, 0, esConfig.ElasticBatchSize)
+	elasticDropped := metrics.GetOrRegisterCounter("elasticDropped", metrics.DefaultRegistry)
 
 	ticker := time.NewTicker(esConfig.ElasticBatchDelay)
 
@@ -167,6 +169,9 @@ func (esConfig elasticConfig) Output(ctx context.Context) {
 		case data := <-esConfig.outputChannel:
 			if util.GeneralFlags.PacketLimit == 0 || len(batch) < util.GeneralFlags.PacketLimit {
 				batch = append(batch, data)
+			} else {
+				// --packetLimit caps the results kept per flush
+				elasticDropped.Inc(1)
 			}
 		case <-ticker.C:
 			if err := esConfig.elasticSendData(ctx, client, batch); err != nil {
@@ -176,10 +181,19 @@ func (esConfig elasticConfig) Output(ctx context.Context) {
 				batch = make([]util.DNSResult, 0, esConfig.ElasticBatchSize)
 			}
 		case <-ctx.Done():
+			// ctx is cancelled, so the last batch goes out on its own deadline
+			flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), elasticFlushTimeout)
+			if err := esConfig.elasticSendData(flushCtx, client, batch); err != nil {
+				log.Info(err)
+			}
+			cancel()
 			return
 		}
 	}
 }
+
+// elasticFlushTimeout bounds the write of the last batch during shutdown.
+const elasticFlushTimeout = 2 * time.Second
 
 func (esConfig elasticConfig) elasticSendData(ctx context.Context, client *elastic.Client, batch []util.DNSResult) error {
 	elasticSentToOutput := metrics.GetOrRegisterCounter("elasticSentToOutput", metrics.DefaultRegistry)

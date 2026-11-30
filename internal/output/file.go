@@ -46,13 +46,12 @@ func init() {
 	if _, err := util.GlobalParser.AddGroup("file_output", "File Output", &c); err != nil {
 		log.Fatalf("error adding output Module")
 	}
-	c.outputChannel = make(chan util.DNSResult, util.GeneralFlags.ResultChannelSize)
 	util.GlobalDispatchList = append(util.GlobalDispatchList, &c)
 
 }
 
 // initialize function should not block. otherwise the dispatcher will get stuck
-func (config fileConfig) Initialize(ctx context.Context) error {
+func (config *fileConfig) Initialize(ctx context.Context) error {
 	var err error
 	var header string
 	config.outputMarshaller, header, err = util.OutputFormatToMarshaller(config.FileOutputFormat, config.FileOutputGoTemplate)
@@ -83,6 +82,8 @@ func (config fileConfig) Initialize(ctx context.Context) error {
 			return err
 		}
 
+		config.outputChannel = newOutputChannel()
+		config.closeChannel = make(chan bool)
 		go config.Output(ctx)
 	} else {
 		// we will catch this error in the dispatch loop and remove any output from the registry if they don't have the correct output type

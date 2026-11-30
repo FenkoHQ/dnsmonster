@@ -18,6 +18,8 @@ package util
 import (
 	"strings"
 	"testing"
+
+	mkdns "github.com/miekg/dns"
 )
 
 func TestLoadDomainsFromCSV(t *testing.T) {
@@ -127,3 +129,17 @@ func BenchmarkLoadDomainsCSV(b *testing.B) {
 }
 
 // vim: foldmethod=marker
+
+// TestCSVMarshalMissingAddress checks a result without addresses, e.g. a
+// dnstap message with no query_address, is marshalled instead of panicking.
+func TestCSVMarshalMissingAddress(t *testing.T) {
+	msg := mkdns.Msg{}
+	msg.SetQuestion("example.com.", mkdns.TypeA)
+
+	for _, version := range []uint8{4, 6} {
+		out := csvOutput{}.Marshal(DNSResult{DNS: msg, IPVersion: version, Protocol: "udp"})
+		if len(out) == 0 {
+			t.Errorf("IPv%d result without addresses produced no row", version)
+		}
+	}
+}

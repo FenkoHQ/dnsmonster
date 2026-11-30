@@ -46,13 +46,14 @@ func init() {
 	if _, err := util.GlobalParser.AddGroup("nats_output", "NATS Output", &c); err != nil {
 		log.Fatalf("error adding NATS output module")
 	}
-	c.outputChannel = make(chan util.DNSResult, util.GeneralFlags.ResultChannelSize)
 	util.GlobalDispatchList = append(util.GlobalDispatchList, &c)
 }
 
-func (nc natsConfig) Initialize(ctx context.Context) error {
+func (nc *natsConfig) Initialize(ctx context.Context) error {
 	if nc.NatsOutputType > 0 && nc.NatsOutputType < 5 {
 		log.Info("Creating NATS Output Channel")
+		nc.outputChannel = newOutputChannel()
+		nc.closeChannel = make(chan bool)
 		go nc.Output(ctx)
 	} else {
 		return errors.New("no output")
@@ -150,11 +151,9 @@ func (nc natsConfig) Output(ctx context.Context) {
 	for {
 		select {
 		case data := <-nc.outputChannel:
-			for _, dnsQuery := range data.DNS.Question {
-				if util.CheckIfWeSkip(nc.NatsOutputType, dnsQuery.Name) {
-					natsSkipped.Inc(1)
-					continue
-				}
+			if skipsResult(nc.NatsOutputType, data) {
+				natsSkipped.Inc(1)
+				continue
 			}
 
 			buf, err := dnsResultToProto(data)

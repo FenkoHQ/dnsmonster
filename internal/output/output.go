@@ -19,4 +19,38 @@
 // be de-registered from dispatch. each output can provide its own specific flags
 // and also benefit from generalflags using the `util` package
 package output
+
+import (
+	"net/http"
+	"time"
+
+	"github.com/mosajjal/dnsmonster/internal/util"
+)
+
+// newOutputChannel builds the queue between the dispatcher and one output.
+// Call it from Initialize, never from init(): flags are not parsed at import
+// time, so --resultChannelSize still reads 0 there and the queue comes out
+// unbuffered. The dispatcher never blocks on a full queue, so an unbuffered
+// one drops every result that arrives while the worker is busy.
+func newOutputChannel() chan util.DNSResult {
+	return make(chan util.DNSResult, util.GeneralFlags.ResultChannelSize)
+}
+// httpSendTimeout bounds one batch upload. Without it an endpoint that accepts
+// the connection and then stalls blocks its worker for good.
+const httpSendTimeout = 30 * time.Second
+
+// httpClient is shared by the outputs that POST batches without a proxy.
+var httpClient = &http.Client{Timeout: httpSendTimeout}
+
+// skipsResult reports whether the skip and allow lists filter out a result.
+// It is for outputs that emit one record per result, not one per question.
+func skipsResult(outputType uint, data util.DNSResult) bool {
+	for _, dnsQuery := range data.DNS.Question {
+		if util.CheckIfWeSkip(outputType, dnsQuery.Name) {
+			return true
+		}
+	}
+	return false
+}
+
 // vim: foldmethod=marker

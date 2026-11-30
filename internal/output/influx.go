@@ -44,14 +44,15 @@ func init() {
 	if _, err := util.GlobalParser.AddGroup("influx_output", "Influx Output", &c); err != nil {
 		log.Fatalf("error adding output Module")
 	}
-	c.outputChannel = make(chan util.DNSResult, util.GeneralFlags.ResultChannelSize)
 	util.GlobalDispatchList = append(util.GlobalDispatchList, &c)
 }
 
 // Initialize function should not block. otherwise the dispatcher will get stuck
-func (c influxConfig) Initialize(ctx context.Context) error {
+func (c *influxConfig) Initialize(ctx context.Context) error {
 	if c.InfluxOutputType > 0 && c.InfluxOutputType < 5 {
 		log.Info("Creating Influx Output Channel")
+		c.outputChannel = newOutputChannel()
+		c.closeChannel = make(chan bool)
 		go c.Output(ctx)
 	} else {
 		// we will catch this error in the dispatch loop and remove any output from the registry if they don't have the correct output type
@@ -120,7 +121,16 @@ func (c influxConfig) InfluxWorker(ctx context.Context) {
 	defer client.Close()
 	writeAPI := client.WriteAPI(c.InfluxOutputOrg, c.InfluxOutputBucket)
 
-	for data := range c.outputChannel { // channel close handles exit
+	for {
+		var data util.DNSResult
+		select {
+		case data = <-c.outputChannel:
+		case <-ctx.Done():
+			// Force all unwritten data to be sent
+			writeAPI.Flush()
+			return
+		}
+
 		for _, dnsQuery := range data.DNS.Question {
 			if util.CheckIfWeSkip(c.InfluxOutputType, dnsQuery.Name) {
 				influxSkipped.Inc(1)
@@ -158,11 +168,6 @@ func (c influxConfig) InfluxWorker(ctx context.Context) {
 			writeAPI.WritePoint(p)
 		}
 	}
-
-	// Force all unwritten data to be sent
-	writeAPI.Flush()
-	// Ensures background processes finishes
-	client.Close()
 }
 
 // This will allow an instance to be spawned at import time

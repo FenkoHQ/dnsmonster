@@ -176,11 +176,6 @@ func ProcessFlags(ctx context.Context) {
 		os.Exit(0)
 	}
 
-	err = globalMetricConfig.SetupMetrics(ctx)
-	if err != nil {
-		log.Fatal(err)
-	}
-
 	// check for config file option and parse it
 	if GeneralFlags.Config != "" {
 		err := iniParser.ParseFile(string(GeneralFlags.Config))
@@ -192,6 +187,12 @@ func ProcessFlags(ctx context.Context) {
 		if err != nil {
 			log.Fatal(err)
 		}
+	}
+
+	// metrics come after the config file, or its metric settings are ignored
+	err = globalMetricConfig.SetupMetrics(ctx)
+	if err != nil {
+		log.Fatal(err)
 	}
 
 	var lvl log.Level = log.WarnLevel
