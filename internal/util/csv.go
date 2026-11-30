@@ -168,4 +168,5 @@ func (c csvOutput) Init() (string, error) {
 	// remove trailing comma
 	return csvHeader[:len(csvHeader)-1], nil
 }
+
 // vim: foldmethod=marker

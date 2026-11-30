@@ -192,6 +192,7 @@ func (chConfig clickhouseConfig) connectClickhouse(ctx context.Context) (driver.
 		compressOption = clickhouse.Compression{Method: clickhouse.CompressionLZ4, Level: int(chConfig.ClickhouseCompress)}
 	}
 
+	// #nosec G402 -- verification is only skipped when --skipTLSVerification asks for it
 	tlsOption := &tls.Config{InsecureSkipVerify: util.GeneralFlags.SkipTLSVerification}
 	if !chConfig.ClickhouseSecure {
 		tlsOption = nil
@@ -209,8 +210,9 @@ func (chConfig clickhouseConfig) connectClickhouse(ctx context.Context) (driver.
 		MaxIdleConns:    16,
 		ConnMaxLifetime: time.Hour,
 		TLS:             tlsOption,
-		Debug:           chConfig.ClickhouseDebug,
-		Compression:     &compressOption,
+		//lint:ignore SA1019 --clickhouseDebug is documented as the driver's stdout debug log
+		Debug:       chConfig.ClickhouseDebug,
+		Compression: &compressOption,
 	})
 	if err != nil {
 		log.Error(err)

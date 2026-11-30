@@ -106,6 +106,7 @@ func (esConfig elasticConfig) connectelasticRetry(ctx context.Context) *elastic.
 
 func (esConfig elasticConfig) connectelastic(ctx context.Context) (*elastic.Client, error) {
 	tr := &http.Transport{
+		// #nosec G402 -- verification is only skipped when --skipTLSVerification asks for it
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: util.GeneralFlags.SkipTLSVerification},
 	}
 	httpClient := &http.Client{Transport: tr, Timeout: 30 * time.Second}
