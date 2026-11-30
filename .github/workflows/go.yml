@@ -124,6 +124,10 @@ jobs:
   security:
     name: Security Scan
     runs-on: ubuntu-22.04
+    # uploading scan results needs more than the read-only default token
+    permissions:
+      contents: read
+      security-events: write
     steps:
       - name: Check out code
         uses: actions/checkout@v7
