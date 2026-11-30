@@ -10,7 +10,6 @@ jobs:
   lint:
     name: Lint
     runs-on: ubuntu-22.04
-    if: false # Temporarily disabled due to golangci-lint config issues
     steps:
       - name: Check out code
         uses: actions/checkout@v7
@@ -21,18 +20,24 @@ jobs:
           go-version: "stable"
 
       - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y libpcap-dev
+
+      - name: Check formatting
         run: |
-          if command -v sudo >/dev/null 2>&1; then
-            sudo apt-get update && sudo apt-get install -y libpcap-dev
-          else
-            apt-get update && apt-get install -y libpcap-dev
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Run gofmt -w on:"
+            echo "$unformatted"
+            exit 1
           fi
 
-      - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v9
-        with:
-          version: v2.1.0
-          args: --timeout=5m
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run staticcheck
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@latest
+          staticcheck ./...
 
   test:
     name: Test
@@ -58,6 +63,10 @@ jobs:
       - name: Run tests
         run: go test -v -race -coverprofile=coverage.out -covermode=atomic ./...
 
+      # release binaries are built without libpcap, so that variant is tested too
+      - name: Run tests without libpcap
+        run: go test -race -tags nolibpcap ./...
+
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7
         with:
@@ -65,10 +74,43 @@ jobs:
           flags: unittests
           name: codecov-umbrella
 
+  cross-build:
+    name: Cross-build (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, windows, darwin, freebsd]
+        goarch: [amd64, arm64]
+        include:
+          - goos: linux
+            goarch: arm
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "stable"
+
+      # same settings as the release build, so a platform that stops
+      # compiling is caught here instead of on release day
+      - name: Build
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          GOARM: "7"
+        run: go build -tags nocgo -o /dev/null ./cmd/dnsmonster
+
   build:
     name: Build
     runs-on: ubuntu-22.04
     needs: [lint, test]
+    # the job commits the regenerated sample config and README on pushes
+    permissions:
+      contents: write
     steps:
       - name: Set up Go 1.x
         uses: actions/setup-go@v7
@@ -124,10 +166,6 @@ jobs:
   security:
     name: Security Scan
     runs-on: ubuntu-22.04
-    # uploading scan results needs more than the read-only default token
-    permissions:
-      contents: read
-      security-events: write
     steps:
       - name: Check out code
         uses: actions/checkout@v7
@@ -136,22 +174,16 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: "stable"
-      - name: Install dependencies
-        run: |
-          if command -v sudo >/dev/null 2>&1; then
-            sudo apt-get update && sudo apt-get install -y libpcap-dev
-          else
-            apt-get update && apt-get install -y libpcap-dev
-          fi
-      - name: Run Gosec Security Scanner
-        uses: securego/gosec@v2.30.0
-        with:
-          args: "-no-fail -fmt sarif -out results.sarif ./..."
 
-      - name: Upload SARIF file
-        uses: github/codeql-action/upload-sarif@v4
-        with:
-          sarif_file: results.sarif
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y libpcap-dev
+
+      # fails the job on medium and high findings; the traffic generator
+      # under clickhouse/ is a test tool and a separate module
+      - name: Run gosec
+        run: |
+          go install github.com/securego/gosec/v2/cmd/gosec@latest
+          gosec -severity medium -exclude-dir clickhouse/fakednstap ./...
 
       - name: Run govulncheck
         run: |
