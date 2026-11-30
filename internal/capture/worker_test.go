@@ -172,7 +172,6 @@ func TestWorkerMasksAddresses(t *testing.T) {
 // TestWorkerIPv6FragmentNoEthernet checks IPv6 fragments reassemble when the
 // capture has no Ethernet header, as with `tcpdump -i any` or --noetherframe.
 func TestWorkerIPv6FragmentNoEthernet(t *testing.T) {
-	t.Skip("BUG: packet.go:174 re-decodes the packet as Ethernet whatever its framing and packet.go:175 type-asserts the missing fragment layer, so one IPv6 fragment in a cooked or --noetherframe capture panics the process")
 
 	const name = "v6." + longQueryName
 

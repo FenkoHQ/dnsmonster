@@ -170,14 +170,20 @@ func (config *captureConfig) inputHandlerWorker(ctx context.Context, p chan *raw
 				case layers.LayerTypeIPv6:
 					// Store the packet metadata
 					if ip6.NextHeader == layers.IPProtocolIPv6Fragment {
-						// TODO: Move the parsing to DecodingLayer when gopacket support it. Currently we have to fully reconstruct the packet from eth layer which is super slow
-						reconstructedPacket := gopacket.NewPacket(packet.bytes, layers.LayerTypeEthernet, gopacket.Default)
-						if frag := reconstructedPacket.Layer(layers.LayerTypeIPv6Fragment).(*layers.IPv6Fragment); frag != nil {
-							config.ip6Defrgger <- ipv6FragmentInfo{
-								ip6,
-								*frag,
-								timestamp,
-							}
+						// the fragment header follows the IPv6 header whatever the
+						// link framing, so decode it from there. A truncated one is
+						// counted and dropped.
+						var frag layers.IPv6Fragment
+						if err := frag.DecodeFromBytes(ip6.Payload, gopacket.NilDecodeFeedback); err != nil {
+							log.Debugf("Error decoding IPv6 fragment: %v", err)
+							decodingErrors.Inc(1)
+							continue
+						}
+
+						config.ip6Defrgger <- ipv6FragmentInfo{
+							ip6,
+							frag,
+							timestamp,
 						}
 					} else {
 						config.processTransport(&foundLayerTypes, &udp, &tcp, ip6.NetworkFlow(), timestamp, ipVersion6, ip6.SrcIP, ip6.DstIP)
