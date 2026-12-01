@@ -127,6 +127,7 @@ func (spConfig splunkConfig) connectSplunkRetry(splunkEndpoint string) {
 }
 
 func (spConfig splunkConfig) connectSplunk(splunkEndpoint string) splunkConnection {
+	// #nosec G402 -- verification is only skipped when --skipTLSVerification asks for it
 	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: util.GeneralFlags.SkipTLSVerification}}
 	httpClient := &http.Client{Timeout: time.Second * 20, Transport: tr}
 

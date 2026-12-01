@@ -134,7 +134,7 @@ func (config *parquetConfig) Initialize(ctx context.Context) error {
 				parquet.SplitBlockFilter(10, "query_name"), //query_name is usually the A query question or response
 			),
 			parquet.WriteBufferSize(util.SafeUintToInt(config.ParquetWriteBufferSize)), // 256KB
-			parquet.CreatedBy("dnsmonster", "version", "build"),         //TODO: bring real values here
+			parquet.CreatedBy("dnsmonster", "version", "build"),                        //TODO: bring real values here
 		)
 
 		config.outputChannel = newOutputChannel()

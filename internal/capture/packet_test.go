@@ -248,10 +248,10 @@ func TestIPv4DefragReturnPath(t *testing.T) {
 
 	// Build a UDP header + DNS payload
 	udpHeader := make([]byte, 8)
-	binary.BigEndian.PutUint16(udpHeader[0:2], 12345)  // src port
-	binary.BigEndian.PutUint16(udpHeader[2:4], 53)      // dst port
+	binary.BigEndian.PutUint16(udpHeader[0:2], 12345)                     // src port
+	binary.BigEndian.PutUint16(udpHeader[2:4], 53)                        // dst port
 	binary.BigEndian.PutUint16(udpHeader[4:6], uint16(8+len(dnsPayload))) // length
-	binary.BigEndian.PutUint16(udpHeader[6:8], 0)       // checksum
+	binary.BigEndian.PutUint16(udpHeader[6:8], 0)                         // checksum
 
 	udpData := append(udpHeader, dnsPayload...)
 

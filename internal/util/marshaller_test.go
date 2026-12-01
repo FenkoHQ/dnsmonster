@@ -78,7 +78,7 @@ func TestCSVMarshaller(t *testing.T) {
 	if err != nil {
 		t.Errorf("csvOutput.Init() returned error: %v", err)
 	}
-	
+
 	if header == "" {
 		t.Error("csvOutput.Init() returned empty header")
 	}
@@ -108,10 +108,10 @@ func TestCSVMarshaller(t *testing.T) {
 
 func TestOutputFormatToMarshaller(t *testing.T) {
 	tests := []struct {
-		name       string
-		format     string
-		template   string
-		wantErr    bool
+		name     string
+		format   string
+		template string
+		wantErr  bool
 	}{
 		{
 			name:     "JSON format",

@@ -44,4 +44,5 @@ func (g *goTemplateOutput) Init() (string, error) {
 	}
 	return "", nil
 }
+
 // vim: foldmethod=marker

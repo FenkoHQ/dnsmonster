@@ -35,6 +35,7 @@ import (
 func newOutputChannel() chan util.DNSResult {
 	return make(chan util.DNSResult, util.GeneralFlags.ResultChannelSize)
 }
+
 // httpSendTimeout bounds one batch upload. Without it an endpoint that accepts
 // the connection and then stalls blocks its worker for good.
 const httpSendTimeout = 30 * time.Second

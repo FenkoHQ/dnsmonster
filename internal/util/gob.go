@@ -66,4 +66,5 @@ func (g gobOutput) Init() (string, error) {
 	gob.Register(DNSResultBinary{})
 	return "", nil
 }
+
 // vim: foldmethod=marker

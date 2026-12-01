@@ -24,10 +24,10 @@ import (
 
 func TestLoadDomainsFromCSV(t *testing.T) {
 	tests := []struct {
-		name     string
-		csvData  string
-		wantErr  bool
-		checkFn  func(*testing.T, string)
+		name    string
+		csvData string
+		wantErr bool
+		checkFn func(*testing.T, string)
 	}{
 		{
 			name:    "Empty CSV",
@@ -120,7 +120,7 @@ func BenchmarkLoadDomainsCSV(b *testing.B) {
 	for i := 0; i < 1000; i++ {
 		domains[i] = "example" + string(rune(i)) + ".com"
 	}
-	
+
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		// This would normally call LoadDomainsCsv but we're just benchmarking the concept

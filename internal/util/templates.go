@@ -45,4 +45,5 @@ ExecStart=/usr/bin/dnsmonster --config /etc/dnsmonster.ini
 [Install]
 WantedBy=multi-user.target
 `
+
 // vim: foldmethod=marker

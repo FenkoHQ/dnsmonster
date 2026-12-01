@@ -439,6 +439,9 @@ Note that command line arguments are case-insensitive as of v0.9.5
 # kafka broker address(es), example: 127.0.0.1:9092. Used if kafkaOutputType is not none
 --kafkaoutputbroker=
 
+# kafka SASL credentials, example: username:password. only plain SASL is supported
+--kafkasaslcredentials=
+
 # Kafka topic for logging
 --kafkaoutputtopic=dnsmonster
 
@@ -471,6 +474,30 @@ Note that command line arguments are case-insensitive as of v0.9.5
 
 # Path of TLS certificate key
 --kafkatlskeypath=
+
+# [nats_output]
+# What should be written to NATS. options:
+#	0: Disable Output
+#	1: Enable Output without any filters
+#	2: Enable Output and apply skipdomains logic
+#	3: Enable Output and apply allowdomains logic
+#	4: Enable Output and apply both skip and allow domains logic
+--natsoutputtype=0
+
+# NATS server address
+--natsoutputserver=nats://localhost:4222
+
+# NATS subject to publish to
+--natsoutputsubject=dns.events
+
+# Path to client TLS certificate for NATS mTLS
+--natsoutputtlscert=
+
+# Path to client TLS key for NATS mTLS
+--natsoutputtlskey=
+
+# Path to CA certificate for NATS TLS verification
+--natsoutputtlsca=
 
 # [parquet_output]
 # What should be written to parquet file. options:

@@ -17,6 +17,8 @@ package capture
 
 import (
 	"context"
+	"encoding/binary"
+	"fmt"
 	"net"
 	"time"
 
@@ -170,14 +172,20 @@ func (config *captureConfig) inputHandlerWorker(ctx context.Context, p chan *raw
 				case layers.LayerTypeIPv6:
 					// Store the packet metadata
 					if ip6.NextHeader == layers.IPProtocolIPv6Fragment {
-						// TODO: Move the parsing to DecodingLayer when gopacket support it. Currently we have to fully reconstruct the packet from eth layer which is super slow
-						reconstructedPacket := gopacket.NewPacket(packet.bytes, layers.LayerTypeEthernet, gopacket.Default)
-						if frag := reconstructedPacket.Layer(layers.LayerTypeIPv6Fragment).(*layers.IPv6Fragment); frag != nil {
-							config.ip6Defrgger <- ipv6FragmentInfo{
-								ip6,
-								*frag,
-								timestamp,
-							}
+						// the fragment header follows the IPv6 header whatever the
+						// link framing, so decode it from there. A truncated one is
+						// counted and dropped.
+						frag, err := decodeIPv6Fragment(ip6.Payload)
+						if err != nil {
+							log.Debugf("Error decoding IPv6 fragment: %v", err)
+							decodingErrors.Inc(1)
+							continue
+						}
+
+						config.ip6Defrgger <- ipv6FragmentInfo{
+							ip6,
+							frag,
+							timestamp,
 						}
 					} else {
 						config.processTransport(&foundLayerTypes, &udp, &tcp, ip6.NetworkFlow(), timestamp, ipVersion6, ip6.SrcIP, ip6.DstIP)
@@ -189,6 +197,29 @@ func (config *captureConfig) inputHandlerWorker(ctx context.Context, p chan *raw
 		}
 
 	}
+}
+
+// ipv6FragHeaderLen is the fixed size of the IPv6 fragment header (RFC 8200).
+const ipv6FragHeaderLen = 8
+
+// decodeIPv6Fragment reads the fragment header that starts an IPv6 payload:
+//
+//	| next header | reserved | offset (13 bits) | res (2) | M | identification |
+//	      1 byte     1 byte             2 bytes                     4 bytes
+func decodeIPv6Fragment(data []byte) (layers.IPv6Fragment, error) {
+	if len(data) < ipv6FragHeaderLen {
+		return layers.IPv6Fragment{}, fmt.Errorf("IPv6 fragment header needs %d bytes, got %d", ipv6FragHeaderLen, len(data))
+	}
+
+	return layers.IPv6Fragment{
+		BaseLayer:      layers.BaseLayer{Contents: data[:ipv6FragHeaderLen], Payload: data[ipv6FragHeaderLen:]},
+		NextHeader:     layers.IPProtocol(data[0]),
+		Reserved1:      data[1],
+		FragmentOffset: binary.BigEndian.Uint16(data[2:4]) >> 3,
+		Reserved2:      data[3] & 0x6 >> 1,
+		MoreFragments:  data[3]&0x1 != 0,
+		Identification: binary.BigEndian.Uint32(data[4:8]),
+	}, nil
 }
 
 func (config *captureConfig) StartPacketDecoder(ctx context.Context) error {

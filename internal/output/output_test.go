@@ -74,7 +74,7 @@ func TestOutputTypeValidation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			shouldInitialize := tt.outputType > 0 && tt.outputType < 5
 			if shouldInitialize != tt.wantInit {
-				t.Errorf("Output type %d initialization check = %v, want %v", 
+				t.Errorf("Output type %d initialization check = %v, want %v",
 					tt.outputType, shouldInitialize, tt.wantInit)
 			}
 		})
@@ -87,10 +87,10 @@ func TestFileOutputInitialization(t *testing.T) {
 		FileOutputType: 0,
 		outputChannel:  make(chan util.DNSResult, 100),
 	}
-	
+
 	ctx := context.Background()
 	err := config.Initialize(ctx)
-	
+
 	// Should return error for disabled output
 	if err == nil {
 		t.Error("Expected error for disabled output type, got nil")
@@ -103,10 +103,10 @@ func TestStdoutOutputInitialization(t *testing.T) {
 		StdoutOutputType: 0,
 		outputChannel:    make(chan util.DNSResult, 100),
 	}
-	
+
 	ctx := context.Background()
 	err := config.Initialize(ctx)
-	
+
 	// Should return error for disabled output
 	if err == nil {
 		t.Error("Expected error for disabled output type, got nil")
@@ -117,9 +117,9 @@ func TestOutputChannelCreation(t *testing.T) {
 	// Test that output channels are created with proper buffer size
 	channelSize := uint(1000)
 	util.GeneralFlags.ResultChannelSize = channelSize
-	
+
 	ch := make(chan util.DNSResult, channelSize)
-	
+
 	if cap(ch) != int(channelSize) {
 		t.Errorf("Channel capacity = %d, want %d", cap(ch), channelSize)
 	}
@@ -129,7 +129,7 @@ func TestOutputChannelCreation(t *testing.T) {
 func BenchmarkChannelSend(b *testing.B) {
 	ch := make(chan util.DNSResult, 10000)
 	result := util.DNSResult{}
-	
+
 	// Start a goroutine to drain the channel
 	done := make(chan bool)
 	go func() {
@@ -137,7 +137,7 @@ func BenchmarkChannelSend(b *testing.B) {
 		}
 		done <- true
 	}()
-	
+
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		ch <- result
@@ -149,7 +149,7 @@ func BenchmarkChannelSend(b *testing.B) {
 func BenchmarkChannelReceive(b *testing.B) {
 	ch := make(chan util.DNSResult, 10000)
 	result := util.DNSResult{}
-	
+
 	// Pre-fill the channel
 	go func() {
 		for i := 0; i < b.N; i++ {
@@ -157,7 +157,7 @@ func BenchmarkChannelReceive(b *testing.B) {
 		}
 		close(ch)
 	}()
-	
+
 	b.ResetTimer()
 	for range ch {
 	}

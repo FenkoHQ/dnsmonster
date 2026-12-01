@@ -44,7 +44,7 @@ type kafkaConfig struct {
 	KafkaTimeout            uint          `long:"kafkatimeout"                ini-name:"kafkatimeout"                env:"DNSMONSTER_KAFKATIMEOUT"                default:"3"                                                       description:"Kafka connection timeout in seconds"`
 	KafkaBatchDelay         time.Duration `long:"kafkabatchdelay"             ini-name:"kafkabatchdelay"             env:"DNSMONSTER_KAFKABATCHDELAY"             default:"1s"                                                      description:"Interval between sending results to Kafka if Batch size is not filled"`
 	KafkaCompress           bool          `long:"kafkacompress"               ini-name:"kafkacompress"               env:"DNSMONSTER_KAFKACOMPRESS"                                                                                 description:"Compress Kafka connection"`
-	KafkaCompressionType	string        `long:"kafkacompressiontype"        ini-name:"kafkacompressiontype"        env:"DNSMONSTER_KAFKACOMPRESSIONTYPE"        default:"snappy"                                                  description:"Compression Type Kafka connection [snappy gzip lz4 zstd]; default(snappy)."                                        choice:"snappy" choice:"gzip" choice:"lz4" choice:"zstd"`
+	KafkaCompressionType    string        `long:"kafkacompressiontype"        ini-name:"kafkacompressiontype"        env:"DNSMONSTER_KAFKACOMPRESSIONTYPE"        default:"snappy"                                                  description:"Compression Type Kafka connection [snappy gzip lz4 zstd]; default(snappy)."                                        choice:"snappy" choice:"gzip" choice:"lz4" choice:"zstd"`
 	KafkaSecure             bool          `long:"kafkasecure"                 ini-name:"kafkasecure"                 env:"DNSMONSTER_KAFKASECURE"                                                                                   description:"Use TLS for kafka connection"`
 	KafkaCACertificatePath  string        `long:"kafkacacertificatepath"      ini-name:"kafkacacertificatepath"      env:"DNSMONSTER_KAFKACACERTIFICATEPATH"      default:""                                                        description:"Path of CA certificate that signs Kafka broker certificate"`
 	KafkaTLSCertificatePath string        `long:"kafkatlscertificatepath"     ini-name:"kafkatlscertificatepath"     env:"DNSMONSTER_KAFKATLSCERTIFICATEPATH"     default:""                                                        description:"Path of TLS certificate to present to broker"`
@@ -94,8 +94,7 @@ func (kafConfig kafkaConfig) OutputChannel() chan util.DNSResult {
 func (kafConfig kafkaConfig) getWriter() *kafka.Writer {
 	transport := &kafka.Transport{
 		Dial: (&net.Dialer{
-			Timeout:   time.Duration(kafConfig.KafkaTimeout) * time.Second,
-			DualStack: true,
+			Timeout: time.Duration(util.SafeUintToInt64(kafConfig.KafkaTimeout)) * time.Second,
 		}).DialContext,
 	}
 
