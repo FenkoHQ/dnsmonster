@@ -340,8 +340,6 @@ func tempSocketURI(t *testing.T) string {
 // TestDnstapPermissionNotOctal checks a permission that is not a number is
 // refused like any other invalid one.
 func TestDnstapPermissionNotOctal(t *testing.T) {
-	t.Skip("BUG: dnstap.go:69 drops the strconv.Atoi error and dnstap.go:70 tests the unrelated listen error, so --dnstappermission=rwx is accepted and the socket is created with mode 000")
-
 	uri, _ := socketURI(t)
 
 	if !exitsFatally(func() { parseDnstapSocket(uri, "rwx") }) {

@@ -287,8 +287,6 @@ func openDescriptors(t *testing.T, path string) int {
 // TestOfflineCloseReleasesFile checks Close gives the capture file back to
 // the OS, for both formats.
 func TestOfflineCloseReleasesFile(t *testing.T) {
-	t.Skip("BUG: pcapfile.go:48 wraps the *os.File in a bufio.Reader, so Close() in pcapfile.go:91 and pcapngfile.go:70 never finds an io.Closer and leaks the descriptor")
-
 	frames := [][]byte{udpFrame(t, ipVersion4, testDNSPort, packQuery(t, "close.example."))}
 
 	for _, tt := range captureFormats {
