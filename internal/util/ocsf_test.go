@@ -239,8 +239,6 @@ func TestOCSFUnmarshalInvalid(t *testing.T) {
 // An answer whose rdata cannot be parsed must be left out. A nil entry in
 // Answer crashes any caller that packs or prints the message.
 func TestFromOCSFBadRData(t *testing.T) {
-	t.Skip("BUG: FromOCSF leaves a nil RR in msg.Answer for rdata it cannot parse (oscf.go:198-205)")
-
 	activity := &OCSFDNSActivity{
 		Answers: []OCSFDNSAnswer{
 			{RData: "not a record"},

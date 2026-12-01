@@ -195,13 +195,14 @@ func FromOCSF(activity *OCSFDNSActivity) *dns.Msg {
 	}
 
 	// Convert answers
-	msg.Answer = make([]dns.RR, len(activity.Answers))
-	for i, a := range activity.Answers {
+	msg.Answer = make([]dns.RR, 0, len(activity.Answers))
+	for _, a := range activity.Answers {
 		rr, err := dns.NewRR(a.RData)
-		if err != nil {
+		// NewRR returns nil without an error for empty rdata
+		if err != nil || rr == nil {
 			continue
 		}
-		msg.Answer[i] = rr
+		msg.Answer = append(msg.Answer, rr)
 	}
 
 	// Set response code
