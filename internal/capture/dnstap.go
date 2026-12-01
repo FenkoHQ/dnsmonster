@@ -66,7 +66,7 @@ func parseDnstapSocket(socketString, socketChmod string) *dnstap.FrameStreamSock
 				log.Fatal("Chmod is not in the correct format")
 			}
 			for _, c := range socketChmod {
-				permBit, _ := strconv.Atoi(string(c))
+				permBit, err := strconv.Atoi(string(c))
 				if permBit > 7 || permBit < 0 || err != nil {
 					log.Fatal("Chmod string is not valid")
 				}
