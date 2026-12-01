@@ -206,8 +206,6 @@ func TestTCPAssemblerStage(t *testing.T) {
 // TestTCPMessageTimestamps checks each message on a long-lived connection
 // carries the capture time of its own segment, not that of the handshake.
 func TestTCPMessageTimestamps(t *testing.T) {
-	t.Skip("BUG: tcpassembly.go:75 stamps the stream once, at creation, so every later query on a reused DNS-over-TCP connection reports the time of the SYN")
-
 	first := lengthPrefixed(packQuery(t, "first.tcp.example."))
 	second := lengthPrefixed(packQuery(t, "second.tcp.example."))
 

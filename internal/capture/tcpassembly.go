@@ -66,13 +66,26 @@ func (ds *dnsStream) processStream(ctx context.Context) error {
 	}
 }
 
+// Reassembled stamps the stream with the capture time of the segment being
+// assembled, then hands the bytes to the reader. The reader holds this call
+// until processStream has used them, so each message gets the time of the
+// segment that completed it, not that of the handshake.
+func (ds *dnsStream) Reassembled(reassembly []tcpassembly.Reassembly) {
+	ds.timestamp = ds.factory.currentTimestamp
+	ds.reader.Reassembled(reassembly)
+}
+
+func (ds *dnsStream) ReassemblyComplete() {
+	ds.reader.ReassemblyComplete()
+}
+
 func (stream *dnsStreamFactory) New(net, transport gopacket.Flow) tcpassembly.Stream {
 	dstream := &dnsStream{
 		Net:              net,
 		reader:           tcpreader.NewReaderStream(),
 		tcpReturnChannel: stream.tcpReturnChannel,
 		IPVersion:        stream.IPVersion,
-		timestamp:        stream.currentTimestamp, // This variable is updated before the assemble call
+		factory:          stream,
 	}
 
 	// We must read all the data from the reader or we will have the data standing in memory
@@ -80,7 +93,7 @@ func (stream *dnsStreamFactory) New(net, transport gopacket.Flow) tcpassembly.St
 	g, gCtx := errgroup.WithContext(stream.ctx)
 	g.Go(func() error { return dstream.processStream(gCtx) })
 
-	return &dstream.reader
+	return dstream
 }
 
 func tcpAssembler(ctx context.Context, tcpchannel chan tcpPacket, tcpReturnChannel chan tcpData, gcTime time.Duration) error {

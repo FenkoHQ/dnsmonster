@@ -239,6 +239,7 @@ type dnsStream struct {
 	tcpReturnChannel chan tcpData
 	IPVersion        uint8
 	timestamp        time.Time
+	factory          *dnsStreamFactory
 }
 
 // ipv6 is a struct to be used as a key.
