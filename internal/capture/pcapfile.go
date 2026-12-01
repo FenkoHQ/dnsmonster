@@ -33,6 +33,13 @@ type pcapFileHandle struct {
 	pktsRead uint
 }
 
+// bufferedFile reads through the buffer and closes the file under it, so a
+// handle built on it can still release the capture file.
+type bufferedFile struct {
+	*bufio.Reader
+	io.Closer
+}
+
 func initializeOfflineCapture(fileName string, filter string) genericPacketHandler {
 	var f *os.File
 	if fileName == "-" {
@@ -45,9 +52,10 @@ func initializeOfflineCapture(fileName string, filter string) genericPacketHandl
 		}
 	}
 
-	bufF := bufio.NewReader(f)
+	bufF := bufferedFile{bufio.NewReader(f), f}
 	magic, err := bufF.Peek(4)
 	if err != nil {
+		f.Close()
 		return nil
 	}
 
