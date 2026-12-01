@@ -275,8 +275,6 @@ func TestLoadSkipDomainKeepsOld(t *testing.T) {
 // A prefix or suffix entry must match only names that really start or end
 // with it. A name that diverges at the entry's last character is unrelated.
 func TestSkipDivergesAtLastChar(t *testing.T) {
-	t.Skip("BUG: tst.GetLongestPrefix returns a key whose last byte differs from the name, so CheckIfWeSkip matches unrelated names (functions.go:70 and :79)")
-
 	keepDomainFilters(t)
 
 	GeneralFlags.SkipDomainsFile = writeDomainList(t,
@@ -288,6 +286,26 @@ func TestSkipDivergesAtLastChar(t *testing.T) {
 	for _, fqdn := range []string{"adt.vendor.io.", "badexample.com."} {
 		if CheckIfWeSkip(outputSkip, fqdn) {
 			t.Errorf("CheckIfWeSkip(skip, %q) = true, want false", fqdn)
+		}
+	}
+}
+
+// A shorter entry must still match when a longer one diverges from the name
+// at its last character.
+func TestSkipShorterEntryMatches(t *testing.T) {
+	keepDomainFilters(t)
+
+	GeneralFlags.SkipDomainsFile = writeDomainList(t,
+		"ad,prefix",
+		"ads,prefix",
+		".com.,suffix",
+		"e.com.,suffix",
+	)
+	GeneralFlags.LoadSkipDomain()
+
+	for _, fqdn := range []string{"adt.vendor.io.", "www.vendor.com."} {
+		if !CheckIfWeSkip(outputSkip, fqdn) {
+			t.Errorf("CheckIfWeSkip(skip, %q) = false, want true", fqdn)
 		}
 	}
 }

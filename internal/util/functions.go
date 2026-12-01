@@ -66,21 +66,12 @@ func CheckIfWeSkip(outputType uint, fqdn string) bool {
 			return true
 		}
 		// check for prefix match
-		if GeneralFlags.skipPrefixTst != nil {
-			if longestPrefix := GeneralFlags.skipPrefixTst.GetLongestPrefix(fqdnLower); longestPrefix != nil {
-				if str, ok := longestPrefix.(string); ok && GeneralFlags.skipTypeHt[str] == matchPrefix {
-					return true
-				}
-			}
+		if startsWithEntry(GeneralFlags.skipPrefixTst, GeneralFlags.skipTypeHt, fqdnLower, matchPrefix) {
+			return true
 		}
 		// check for suffix match — suffix domains stored pre-reversed in TST
-		if GeneralFlags.skipSuffixTst != nil {
-			reversedFqdn := reverse(fqdnLower)
-			if longestSuffix := GeneralFlags.skipSuffixTst.GetLongestPrefix(reversedFqdn); longestSuffix != nil {
-				if str, ok := longestSuffix.(string); ok && GeneralFlags.skipTypeHt[str] == matchSuffix {
-					return true
-				}
-			}
+		if startsWithEntry(GeneralFlags.skipSuffixTst, GeneralFlags.skipTypeHt, reverse(fqdnLower), matchSuffix) {
+			return true
 		}
 		return false
 	case outputAllow:
@@ -91,21 +82,12 @@ func CheckIfWeSkip(outputType uint, fqdn string) bool {
 			return false
 		}
 		// check for prefix match
-		if GeneralFlags.allowPrefixTst != nil {
-			if longestPrefix := GeneralFlags.allowPrefixTst.GetLongestPrefix(fqdnLower); longestPrefix != nil {
-				if str, ok := longestPrefix.(string); ok && GeneralFlags.allowTypeHt[str] == matchPrefix {
-					return false
-				}
-			}
+		if startsWithEntry(GeneralFlags.allowPrefixTst, GeneralFlags.allowTypeHt, fqdnLower, matchPrefix) {
+			return false
 		}
 		// check for suffix match — suffix domains stored pre-reversed in TST
-		if GeneralFlags.allowSuffixTst != nil {
-			reversedFqdn := reverse(fqdnLower)
-			if longestSuffix := GeneralFlags.allowSuffixTst.GetLongestPrefix(reversedFqdn); longestSuffix != nil {
-				if str, ok := longestSuffix.(string); ok && GeneralFlags.allowTypeHt[str] == matchSuffix {
-					return false
-				}
-			}
+		if startsWithEntry(GeneralFlags.allowSuffixTst, GeneralFlags.allowTypeHt, reverse(fqdnLower), matchSuffix) {
+			return false
 		}
 		return true
 	// 4 means apply two logics, so we apply the two logics and && them together
@@ -116,6 +98,29 @@ func CheckIfWeSkip(outputType uint, fqdn string) bool {
 		return true
 	}
 	return true
+}
+
+// startsWithEntry reports whether name begins with a list entry of the given
+// kind. Suffix lists hold reversed entries, so pass them a reversed name.
+func startsWithEntry(tree *tst.TernarySearchTree, kinds map[string]uint8, name string, kind uint8) bool {
+	if tree == nil {
+		return false
+	}
+
+	// The tree answers fast but loosely: it can return "ads" for "adt.io.".
+	// It never returns nothing when a real entry matches, so nil rules the
+	// name out and anything else is checked exactly below.
+	if tree.GetLongestPrefix(name) == nil {
+		return false
+	}
+
+	for end := 1; end <= len(name); end++ {
+		if kinds[name[:end]] == kind {
+			return true
+		}
+	}
+
+	return false
 }
 
 func reverse(s string) string {
